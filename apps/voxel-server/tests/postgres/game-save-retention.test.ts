@@ -10,7 +10,7 @@ db.installSessionControls();
 db.exec(`ALTER TABLE public.game_sessions ADD COLUMN classroom_id uuid, ADD COLUMN game_state jsonb`);
 
 const snapshot = { status: "won", winner: "X", board: ["X"] };
-const legacyPause = (hours: number, classroomId: string | null = null) => {
+const pausedSessionAtAge = (hours: number, classroomId: string | null = null) => {
   const id = db.session();
   db.exec(`UPDATE public.game_sessions SET status='paused', game_state=${json(snapshot)},
     last_activity=now()-make_interval(hours => ${hours}),
@@ -18,17 +18,27 @@ const legacyPause = (hours: number, classroomId: string | null = null) => {
     WHERE id=${literal(id)}`);
   return id;
 };
-const legacyRecent = legacyPause(719);
-const legacyExpired = legacyPause(721);
-const classroom = legacyPause(721, randomUUID());
+const legacyRecent = pausedSessionAtAge(719);
+const legacyExpired = pausedSessionAtAge(721);
+const classroom = pausedSessionAtAge(721, randomUUID());
 const legacyCompleted = db.session();
 db.exec(`UPDATE public.game_sessions SET status='completed', game_state=${json(snapshot)},
   last_activity=now()-interval '25 hours' WHERE id=${literal(legacyCompleted)}`);
 
-db.exec(readFileSync(new URL(
-  "../../../../supabase/migrations/20261118000000_game_save_retention.sql",
-  import.meta.url,
-), "utf8"));
+db.exec(`CREATE SCHEMA auth;
+  CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$
+    SELECT nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
+  $$;
+  CREATE FUNCTION public.is_admin() RETURNS boolean LANGUAGE sql STABLE AS $$
+    SELECT EXISTS (SELECT 1 FROM public.admin_profiles WHERE id = auth.uid())
+  $$;`);
+for (const migration of [
+  "20260610160000_audit_log_correlation_id.sql",
+  "20261118000000_game_save_retention.sql",
+  "20261201000000_align_admin_game_expiry.sql",
+]) {
+  db.exec(readFileSync(new URL(`../../../../supabase/migrations/${migration}`, import.meta.url), "utf8"));
+}
 
 const session = (id: string) => db.value(`SELECT to_jsonb(s) FROM public.game_sessions s WHERE id=${literal(id)}`);
 const cleanup = () => db.exec("SELECT public.cleanup_game_saves()", "service_role");
@@ -74,6 +84,45 @@ test("room activity preserves a pause clock and a rematch starts a new one", () 
   update("status='paused', last_activity=now()-interval '2 days'");
   assert.notEqual(session(row).paused_at, originalPause);
   assert.equal(session(row).paused_at, session(row).last_activity);
+});
+
+test("admin expiry shares the pause deadline and starts the completed-save clock", () => {
+  const admin = randomUUID();
+  const recentPause = pausedSessionAtAge(48);
+  const expiredPause = pausedSessionAtAge(721);
+  const allocatedVoxel = pausedSessionAtAge(721);
+  const staleWaiting = db.session();
+  const classroomBoard = db.session();
+  db.rpc("voxel_acquire_room", { p_session: allocatedVoxel, p_owner: randomUUID() });
+  db.exec(`INSERT INTO public.admin_profiles(id) VALUES (${literal(admin)});
+    UPDATE public.game_sessions SET last_activity=now() WHERE id=${literal(expiredPause)};
+    UPDATE public.game_sessions SET last_activity=now()-interval '25 hours' WHERE id=${literal(staleWaiting)};
+    UPDATE public.game_sessions SET status='playing', invitation_code='class-draw-fixture',
+      last_activity=now()-interval '25 hours' WHERE id=${literal(classroomBoard)};`);
+
+  const adminExpiry = (subject: string) => JSON.parse(db.exec(`
+    SET LOCAL request.jwt.claim.sub = ${literal(subject)};
+    SELECT public.admin_expire_old_sessions(24);`, "authenticated"));
+  assert.throws(() => adminExpiry(randomUUID()), /forbidden/);
+  assert.throws(() => db.exec("SELECT public.expire_paused_game_saves(true)", "authenticated"));
+  assert.deepEqual(adminExpiry(admin), { completed_sessions: 2 });
+  assert.equal(session(recentPause).status, "paused");
+  assert.equal(session(classroom).status, "paused");
+  assert.equal(session(classroomBoard).status, "playing");
+  assert.equal(session(allocatedVoxel).status, "paused");
+  assert.equal(session(staleWaiting).status, "completed");
+  assert.equal(session(expiredPause).status, "completed");
+  assert.ok(session(expiredPause).ended_at);
+  assert.deepEqual(session(expiredPause).game_state, snapshot);
+
+  cleanup();
+  assert.equal(session(allocatedVoxel).status, "completed");
+  assert.equal(session(recentPause).status, "paused");
+  assert.deepEqual(session(expiredPause).game_state, snapshot);
+  db.exec(`UPDATE public.game_sessions SET ended_at=now()-interval '25 hours' WHERE id=${literal(expiredPause)}`);
+  cleanup();
+  assert.equal(session(expiredPause).game_state, null);
+  assert.equal(session(expiredPause).game_result.winner, "X");
 });
 
 test("the Voxel collector releases completed checkpoints and preserves chat and live leases", () => {
