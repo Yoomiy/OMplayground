@@ -153,8 +153,9 @@ async function persistAttendanceEvent(
     participantMetadata?: Record<string, unknown>;
     occurredAt: string;
   },
+  signal?: AbortSignal,
 ): Promise<void> {
-  const { error } = await supabaseAdmin.rpc(
+  const request = supabaseAdmin.rpc(
     "record_classroom_attendance_event",
     {
       p_event_id: deterministicEventId(
@@ -170,6 +171,7 @@ async function persistAttendanceEvent(
       p_occurred_at: input.occurredAt,
     },
   );
+  const { error } = await (signal ? request.abortSignal(signal) : request);
   if (error) throw error;
 }
 
@@ -325,12 +327,14 @@ export async function finalizeClassroomAttendance(
   supabaseAdmin: SupabaseClient,
   classroom: { id: string; room_code: string },
   occurredAt = new Date().toISOString(),
+  signal?: AbortSignal,
 ): Promise<void> {
-  const { data: openMeetings, error } = await supabaseAdmin
+  const request = supabaseAdmin
     .from("classroom_meetings")
     .select("livekit_room_sid")
     .eq("classroom_id", classroom.id)
     .is("ended_at", null);
+  const { data: openMeetings, error } = await (signal ? request.abortSignal(signal) : request);
   if (error) throw error;
   for (const meeting of openMeetings ?? []) {
     await persistAttendanceEvent(supabaseAdmin, {
@@ -338,6 +342,6 @@ export async function finalizeClassroomAttendance(
       roomCode: classroom.room_code,
       roomSid: meeting.livekit_room_sid,
       occurredAt,
-    });
+    }, signal);
   }
 }

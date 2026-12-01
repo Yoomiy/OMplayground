@@ -12,6 +12,9 @@ import { createVoxelApi, VoxelApiError } from "./session-api";
 import { VoxelSurface } from "./VoxelSurface";
 import type { SessionProjection } from "./session-projection";
 
+// The platform presence lease lasts at most 15 seconds.
+const PROJECTION_TIMEOUT_MS = 12_000;
+
 export function VoxelSessionContainer({ sessionId }: { sessionId: string }) {
   const navigate = useNavigate(),
     [search, setSearch] = useSearchParams();
@@ -52,40 +55,89 @@ export function VoxelSessionContainer({ sessionId }: { sessionId: string }) {
     [metadataUnavailable, setMetadataUnavailable] = useState(false);
   const telemetry = useRef(new Map<string, number>()),
     scopeAbort = useRef<AbortController | null>(null);
-  const connection = useRef<ReturnType<typeof createRealtimeRefresh> | null>(null);
-  const projectionVersion = useRef(0);
+  const connection = useRef<{
+    api: NonNullable<typeof api>;
+    connected: () => void;
+    disconnected: () => void;
+    project: (value: unknown) => void;
+  } | null>(null);
   useEffect(() => {
     setSession(null);
     setMetadataUnavailable(false);
     if (!api) return;
     const abort = new AbortController();
     scopeAbort.current = abort;
+    let connected = false;
+    let projectionVersion = 0;
+    let projectionDeadline: number | undefined;
+    const stop = () => {
+      window.clearTimeout(projectionDeadline);
+      recovery.dispose();
+    };
     const recovery = createRealtimeRefresh("voxel-session", async () => {
-      const version = projectionVersion.current;
+      const version = projectionVersion;
       try {
         const next = await api.session(abort.signal);
-        if (!abort.signal.aborted && version === projectionVersion.current) {
+        if (!abort.signal.aborted && version === projectionVersion) {
           setSession(next);
           setMetadataUnavailable(false);
-          if (next.status === "completed") recovery.dispose();
+          if (next.status === "completed") stop();
         }
         return true;
       } catch {
-        if (!abort.signal.aborted && version === projectionVersion.current) setMetadataUnavailable(true);
+        if (!abort.signal.aborted && version === projectionVersion) setMetadataUnavailable(true);
         return false;
       }
-    }, 15_000, undefined, false);
-    connection.current = recovery;
+    }, 10_000, undefined, false);
+    const waitForProjection = (presenceUntil?: number) => {
+      window.clearTimeout(projectionDeadline);
+      const remaining = presenceUntil ? presenceUntil - Date.now() - 1000 : PROJECTION_TIMEOUT_MS;
+      const delay = Math.max(0, Math.min(PROJECTION_TIMEOUT_MS, remaining));
+      projectionDeadline = window.setTimeout(() => recovery.status("CLOSED"), delay);
+    };
+    const handlers = {
+      api,
+      connected: () => {
+        connected = true;
+        recovery.snapshot();
+      },
+      disconnected: () => {
+        if (!connected) return;
+        connected = false;
+        window.clearTimeout(projectionDeadline);
+        recovery.status("CLOSED");
+      },
+      project: (value: unknown) => {
+        if (abort.signal.aborted) return;
+        try {
+          const projection = readSessionProjection(value);
+          if (projection.id !== sessionId) return;
+          projectionVersion++;
+          setSession(projection);
+          setMetadataUnavailable(false);
+          if (projection.status === "completed") {
+            stop();
+          } else {
+            recovery.acceptSnapshot();
+            waitForProjection(projection.presenceUntil);
+          }
+        } catch {
+          recovery.status("CLOSED");
+        }
+      },
+    };
+    connection.current = handlers;
+    waitForProjection();
     recovery.snapshot();
     const timer = legacyPolling("voxel") ? window.setInterval(recovery.snapshot, 10_000) : undefined;
     return () => {
       abort.abort();
-      recovery.dispose();
+      stop();
       window.clearInterval(timer);
-      if (connection.current === recovery) connection.current = null;
+      if (connection.current === handlers) connection.current = null;
       if (scopeAbort.current === abort) scopeAbort.current = null;
     };
-  }, [api]);
+  }, [api, sessionId]);
 
   const diagnostic = useCallback(
     (
@@ -139,18 +191,14 @@ export function VoxelSessionContainer({ sessionId }: { sessionId: string }) {
       <VoxelSurface
         api={api}
         session={session}
-        onSessionConnected={() => connection.current?.status("SUBSCRIBED")}
-        onSessionDisconnected={() => connection.current?.status("CLOSED")}
+        onSessionConnected={() => {
+          if (connection.current?.api === api) connection.current.connected();
+        }}
+        onSessionDisconnected={() => {
+          if (connection.current?.api === api) connection.current.disconnected();
+        }}
         onSessionProjection={(value) => {
-          try {
-            const projection = readSessionProjection(value);
-            if (projection.id !== sessionId) return;
-            projectionVersion.current++;
-            setSession(projection);
-            setMetadataUnavailable(false);
-          } catch {
-            connection.current?.snapshot();
-          }
+          if (connection.current?.api === api) connection.current.project(value);
         }}
         userId={user.id}
         isStaff={isAdmin || profile?.role === "teacher"}

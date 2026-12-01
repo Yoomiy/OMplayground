@@ -16,7 +16,7 @@ const RouteFallback = () => (
   </p>
 );
 
-function RecessClosed({ checking, retry }: { checking: boolean; retry: () => Promise<void> }) {
+function RecessClosed({ checking, retry }: { checking: boolean; retry: () => void }) {
   return (
     <main
       className="grid min-h-dvh place-items-center bg-gradient-to-b from-indigo-50 to-slate-100 px-4 py-12 text-slate-900 dark:from-indigo-950 dark:to-slate-950 dark:text-slate-100"

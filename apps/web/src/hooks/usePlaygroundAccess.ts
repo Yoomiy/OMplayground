@@ -10,6 +10,10 @@ import {
   type PlaygroundAccessResult,
 } from "@/lib/recessAccess";
 
+const ACCESS_RECONCILE_MS = 120_000;
+const ACCESS_RECONCILE_JITTER_MS = 30_000;
+const RECESS_BOUNDARY_JITTER_MS = 5000;
+
 export function usePlaygroundAccess(user: User | null) {
   const userId = user?.id ?? null;
   const [state, setState] = useState<{
@@ -22,6 +26,8 @@ export function usePlaygroundAccess(user: User | null) {
   const scope = useRef(userId);
   scope.current = userId;
   const sequence = useRef(0);
+  const recoveryRef = useRef<ReturnType<typeof createRealtimeRefresh> | null>(null);
+  const cutoffRead = useRef<number>();
   const pending = useRef<{ userId: string; promise: Promise<boolean> } | null>(
     null,
   );
@@ -85,6 +91,7 @@ export function usePlaygroundAccess(user: User | null) {
       return;
     }
     const recovery = createRealtimeRefresh("access", refresh, 5000);
+    recoveryRef.current = recovery;
     const channels = [`playground-access:${userId}`, "playground-access-school"];
     const subscribed = new Set<string>();
     for (const topic of channels) recovery.subscribe(() => supabase.channel(topic, { config: { private: true } })
@@ -99,28 +106,41 @@ export function usePlaygroundAccess(user: User | null) {
       window.removeEventListener("playground-access-changed", recovery.snapshot);
       sequence.current++;
       pending.current = null;
+      window.clearTimeout(cutoffRead.current);
+      recoveryRef.current = null;
       recovery.dispose();
     };
   }, [refresh, userId]);
   useEffect(() => {
-    if (!userId || !usingLegacy) return;
-    const timer = window.setInterval(() => {
-      if (!document.hidden && navigator.onLine) void refresh();
-    }, RECESS_RECHECK_MS);
-    return () => window.clearInterval(timer);
-  }, [userId, usingLegacy, refresh]);
+    if (!userId) return;
+    let timer: number;
+    const schedule = () => {
+      const delay = usingLegacy
+        ? RECESS_RECHECK_MS
+        : ACCESS_RECONCILE_MS + Math.random() * ACCESS_RECONCILE_JITTER_MS;
+      timer = window.setTimeout(() => {
+        recoveryRef.current?.snapshot();
+        schedule();
+      }, delay);
+    };
+    schedule();
+    return () => window.clearTimeout(timer);
+  }, [userId, usingLegacy]);
+
   const opensAt = result && !result.allowed ? result.opensAt : undefined;
   useEffect(() => {
-    if (opensAt === undefined) return;
-    const timer = window.setTimeout(() => void refresh(), Math.max(0, opensAt - Date.now()));
+    if (!userId || opensAt === undefined) return;
+    const timer = window.setTimeout(
+      () => recoveryRef.current?.snapshot(),
+      Math.max(0, opensAt - Date.now()) + Math.random() * RECESS_BOUNDARY_JITTER_MS,
+    );
     return () => window.clearTimeout(timer);
-  }, [opensAt, refresh]);
+  }, [opensAt, userId]);
   const expiresAt = result?.allowed ? result.expiresAt : undefined;
   useEffect(() => {
     if (!userId || expiresAt === undefined) return;
     const timer = window.setTimeout(
       () => {
-        void refresh();
         setState((previous) =>
           previous?.userId === userId
             ? {
@@ -130,12 +150,17 @@ export function usePlaygroundAccess(user: User | null) {
               }
             : previous,
         );
+        window.clearTimeout(cutoffRead.current);
+        cutoffRead.current = window.setTimeout(
+          () => recoveryRef.current?.snapshot(),
+          Math.random() * RECESS_BOUNDARY_JITTER_MS,
+        );
       },
       Math.max(0, expiresAt - Date.now()),
     );
     return () => window.clearTimeout(timer);
-  }, [userId, expiresAt, refresh]);
+  }, [userId, expiresAt]);
   const reopenedAt = state?.userId === userId ? state.reopenedAt : null;
-  const retry = useCallback(async () => { await refresh(); }, [refresh]);
+  const retry = useCallback(() => recoveryRef.current?.snapshot(), []);
   return { result, loading, refresh: retry, reopenedAt, closeRecess };
 }

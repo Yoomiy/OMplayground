@@ -56,8 +56,8 @@ export function createRealtimeRefresh(
             if (recovering) reportTelemetry({ level: "info", message: "Realtime snapshot recovered", context: { feature } });
             recovering = false;
             onState?.("live");
-          } else if (joined && !success) {
-            // A failed catch-up also needs recovery, even when the socket is healthy.
+          } else if (!success) {
+            // A failed snapshot needs recovery even before the first channel joins.
             recovering = true;
             onState?.("degraded");
           }
@@ -66,8 +66,8 @@ export function createRealtimeRefresh(
           obsolete = false;
           refresh();
         } else if (recovering && visible()) {
-          const delay = Math.min(60_000, interval * 2 ** Math.min(failures, 4));
-          timer = window.setTimeout(snapshot, Math.min(60_000, delay + Math.random() * 500));
+          const delay = Math.min(55_000, interval * 2 ** Math.min(failures, 4));
+          timer = window.setTimeout(snapshot, delay + Math.random() * Math.min(5000, delay / 5));
         }
       }
     });
@@ -97,6 +97,17 @@ export function createRealtimeRefresh(
     } else if (["CHANNEL_ERROR", "TIMED_OUT", "CLOSED"].includes(value)) {
       disconnected();
     }
+  }
+
+  function acceptSnapshot() {
+    if (stopped) return;
+    if (recovering) reportTelemetry({ level: "info", message: "Realtime snapshot recovered", context: { feature } });
+    clear();
+    generation++;
+    joined = true;
+    recovering = false;
+    failures = 0;
+    onState?.("live");
   }
 
   function subscribe(create: () => RealtimeChannel, onStatus = status) {
@@ -136,6 +147,7 @@ export function createRealtimeRefresh(
   return {
     refresh,
     snapshot,
+    acceptSnapshot,
     status,
     subscribe,
     dispose() {

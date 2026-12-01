@@ -886,10 +886,24 @@ io.on("connection", (socket) => {
     const next = { ...room };
     resetForRematch(next, accepted);
     try {
-      if (supabaseAdmin) await persistGameRematch({ supabase: supabaseAdmin, sessionId: room.sessionId,
-        gameState: next.state, playerIds: accepted.map(p => p.userId), playerNames: accepted.map(p => p.displayName), ...connectedPayload(next) });
+      const persisted = supabaseAdmin && await persistGameRematch({
+        supabase: supabaseAdmin, sessionId: room.sessionId,
+        round: room.round, nextRoundId: room.round ? vote.id : undefined,
+        gameState: next.state, playerIds: accepted.map(p => p.userId),
+        playerNames: accepted.map(p => p.displayName), ...connectedPayload(next)
+      });
+      if (persisted) {
+        next.round = persisted.native_round;
+        next.state = persisted.game_state;
+        next.roster = (persisted.player_ids as string[]).map((id, index) => ({
+          userId: id, displayName: persisted.player_names[index] ?? "שחקן"
+        }));
+      }
       // A leave may have completed while the database write was in flight.
-      next.players = new Map([...next.players].filter(([id]) => room.players.has(id)));
+      next.players = new Map(next.roster.flatMap(({ userId }) => {
+        const player = room.players.get(userId);
+        return player ? [[userId, player]] : [];
+      }));
       next.hostId = room.hostId;
       next.paused = next.players.size < next.minPlayers;
       Object.assign(room, next);
@@ -906,6 +920,31 @@ io.on("connection", (socket) => {
   }
 
   const completedRoomError = { code: "SESSION_COMPLETED", message: "המשחק כבר הסתיים" };
+  const savingResultError = { code: "SAVING_RESULT", message: "שומרים את התוצאה. אפשר לנסות שוב בעוד רגע" };
+
+  async function completeRoomRound(room: Room<unknown>, gameState: unknown, notify: () => void, stoppedBy?: string) {
+    if (!supabaseAdmin) {
+      notify();
+      return true;
+    }
+    const db = supabaseAdmin;
+    const { sessionId, round } = room;
+    const completion = {
+      supabase: db, sessionId, round, completionId: randomUUID(), stoppedBy,
+      gameState, endedAt: new Date().toISOString(),
+      ...(stoppedBy ? {} : connectedPayload(room))
+    };
+    let applied = false;
+    pendingCompletions.stage(sessionId, async () => {
+      applied = await persistTerminalGame(completion) === "applied";
+      if (!applied) return;
+      const live = getRoom(sessionId);
+      if (!live || (live === room && live.round === round)) notify();
+      void persistLaunches(db, sessionId);
+    });
+    await pendingCompletions.flush(sessionId);
+    return applied;
+  }
 
   async function resumeRoom(room: Room<unknown>): Promise<boolean> {
     if (supabaseAdmin && !isClassroomDrawingRoom(room)) {
@@ -1034,13 +1073,14 @@ io.on("connection", (socket) => {
           reply?.({ ok: false, error: { code: "SERVER_CONFIG", message: "Supabase not configured" } });
           return;
         }
-        const { data: session, error } = await supabaseAdmin
-          .from("game_sessions")
-          .select(
-            "id, game_id, classroom_id, gender, player_ids, player_names, host_id, status, game_state, is_open, invitation_code, peak_player_count, games ( game_url, min_players )"
-          )
-          .eq("id", sessionId)
-          .maybeSingle();
+        const columns = "id, game_id, classroom_id, gender, player_ids, player_names, host_id, status, game_state, is_open, invitation_code, peak_player_count, games ( game_url, min_players )";
+        const scopedSession = <Fields extends string>(fields: Fields) => supabaseAdmin!
+          .from("game_sessions").select(fields).eq("id", sessionId).maybeSingle();
+        const result = await scopedSession(`native_round, game_pending_completions(round_id), ${columns}`);
+        const { data: session, error } =
+          ["42703", "PGRST200", "PGRST204"].includes(result.error?.code ?? "")
+            ? await scopedSession(columns)
+            : result;
         if (error || !session) {
           reply?.({ ok: false, error: { code: "NOT_FOUND", message: "Session not found" } });
           return;
@@ -1068,6 +1108,8 @@ io.on("connection", (socket) => {
         }
         const sess = session as { status?: string; game_state?: unknown };
         const existingRoom = getRoom(sessionId);
+        const round = "native_round" in session && typeof session.native_round === "string"
+          ? session.native_round : undefined;
         const playerIds = ((session.player_ids as string[]) ?? []).map(String);
         const playerNames = ((session.player_names as string[]) ?? []).map(String);
         const hostId = session.host_id ? String(session.host_id) : null;
@@ -1213,6 +1255,15 @@ io.on("connection", (socket) => {
           });
           return;
         }
+        // A restarted service can see a committed outbox entry before the sweep.
+        type PendingRound = { round_id: string | null };
+        const related = "game_pending_completions" in session
+          ? session.game_pending_completions as PendingRound | PendingRound[] | null : null;
+        const queued = Array.isArray(related) ? related[0] : related;
+        if (!existingRoom && (pendingCompletions.has(sessionId) || (queued && (!queued.round_id || queued.round_id === round)))) {
+          reply?.({ ok: false, error: savingResultError });
+          return;
+        }
         if (sess.status === "completed") {
           reply?.({
             ok: false,
@@ -1230,6 +1281,7 @@ io.on("connection", (socket) => {
             : undefined;
         const room = getOrCreateRoom(sessionId, {
           gameId: session.game_id as string,
+          round,
           gameKey,
           drawingContext,
           module: gameModule,
@@ -1812,6 +1864,10 @@ io.on("connection", (socket) => {
         reply?.({ ok: false, error: { code: "NOT_FOUND", message: "Room not loaded" } });
         return;
       }
+      if (pendingCompletions.has(sessionId)) {
+        reply?.({ ok: false, error: savingResultError });
+        return;
+      }
       // Child overflow viewers never get a gameplay path. Keep teacher
       // observers out of this guard: classroom drawing has its own existing
       // teacher/delegate authorization in canEditDrawing().
@@ -1942,20 +1998,15 @@ io.on("connection", (socket) => {
         const notifyEnded = () => io.to(`session:${sessionId}`).emit("ROOM_EVENT", {
           sessionId, kind: "GAME_ENDED", outcome: res.outcome
         });
-        if (supabaseAdmin) {
-          const completion = { supabase: supabaseAdmin, sessionId, gameState: res.state, ...connectedPayload(room), endedAt: new Date().toISOString() };
-          pendingCompletions.stage(sessionId, async () => {
-            await persistTerminalGame(completion);
-            notifyEnded();
-          });
-          try {
-            await pendingCompletions.flush(sessionId);
-          } catch {
-            reply?.({ ok: false, error: { code: "SAVING_RESULT", message: "שומרים את התוצאה. אפשר לנסות שוב בעוד רגע" } });
+        try {
+          if (!(await completeRoomRound(room, res.state, notifyEnded))) {
+            reply?.({ ok: false, error: completedRoomError });
             return;
           }
-          void persistLaunches(supabaseAdmin, sessionId);
-        } else notifyEnded();
+        } catch {
+          reply?.({ ok: false, error: savingResultError });
+          return;
+        }
       }
       reply?.(
         skipSnapshot
@@ -2001,21 +2052,20 @@ io.on("connection", (socket) => {
         });
         if (getRoom(sessionId) === room) { deleteRoom(sessionId); stats.onRoomDeleted(sessionId); }
       };
-      if (supabaseAdmin) {
-        room.paused = true;
-        const completion = { supabase: supabaseAdmin, sessionId, stoppedBy: userId, gameState: room.state, endedAt: new Date().toISOString() };
-        pendingCompletions.stage(sessionId, async () => {
-          await persistTerminalGame(completion);
-          notifyStopped();
-        });
-        try {
-          await pendingCompletions.flush(sessionId);
-        } catch {
-          reply?.({ ok: false, error: { code: "SAVING_RESULT", message: "שומרים את התוצאה. אפשר לנסות שוב בעוד רגע" } });
+      if (pendingCompletions.has(sessionId)) {
+        reply?.({ ok: false, error: savingResultError });
+        return;
+      }
+      room.paused = true;
+      try {
+        if (!(await completeRoomRound(room, room.state, notifyStopped, userId))) {
+          reply?.({ ok: false, error: completedRoomError });
           return;
         }
-        void persistLaunches(supabaseAdmin, sessionId);
-      } else notifyStopped();
+      } catch {
+        reply?.({ ok: false, error: savingResultError });
+        return;
+      }
       reply?.({ ok: true });
     }
   );
@@ -2116,6 +2166,10 @@ io.on("connection", (socket) => {
             reply?.({ ok: false, error: { code: "NOT_FOUND", message: "Room not loaded" } });
             return;
           }
+          if (pendingCompletions.has(sessionId)) {
+            reply?.({ ok: false, error: savingResultError });
+            return;
+          }
           const guard = canResumeGame(room, userId);
           if (!guard.ok) {
             reply?.({ ok: false, error: guard.error });
@@ -2191,7 +2245,7 @@ io.on("connection", (socket) => {
         });
         return;
       }
-      if (pendingCompletions.has(sessionId)) { reply?.({ ok: false, error: { code: "SAVING_RESULT", message: "שומרים את התוצאה. אפשר לנסות שוב בעוד רגע" } }); return; }
+      if (pendingCompletions.has(sessionId)) { reply?.({ ok: false, error: savingResultError }); return; }
       if (room.rematchClosed) { reply?.({ ok: false, error: { code: "REMATCH_CLOSED", message: "המשחק הסתיים — אפשר להזמין למשחק חדש" } }); return; }
       if (room.rematch) {
         if (!room.rematch.starting && room.rematch.eligible.has(userId)) {

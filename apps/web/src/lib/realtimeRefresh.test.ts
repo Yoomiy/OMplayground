@@ -51,6 +51,24 @@ describe("Realtime snapshot recovery", () => {
     expect(read).toHaveBeenCalledTimes(6);
   });
 
+  it("retries an initial HTTP failure and leaves fallback running until data arrives on the stream", async () => {
+    const read = vi.fn<() => Promise<boolean>>().mockResolvedValueOnce(false).mockResolvedValue(true);
+    const recovery = createRealtimeRefresh("test", read, 5000);
+    stop = recovery.dispose;
+
+    recovery.snapshot();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(read).toHaveBeenCalledTimes(2);
+
+    recovery.acceptSnapshot();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(read).toHaveBeenCalledTimes(2);
+
+    recovery.status("CLOSED");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(read).toHaveBeenCalledTimes(4);
+  });
+
   it("pauses while offline or hidden and takes a catch-up snapshot on return", async () => {
     const read = vi.fn<(catchUp: boolean) => Promise<boolean>>().mockResolvedValue(true);
     const recovery = createRealtimeRefresh("test", read);
