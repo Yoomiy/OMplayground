@@ -123,6 +123,11 @@ export function mountClassroomRoutes(
     if (classroomError) throw classroomError;
     const classroomIds = (classrooms ?? []).map((classroom) => classroom.id);
     if (classroomIds.length === 0) return;
+    await completeClassroomBoards(classroomIds);
+  }
+
+  async function completeClassroomBoards(classroomIds: string[], signal = AbortSignal.timeout(10_000)) {
+    if (!supabaseAdmin) return;
     const { error } = await supabaseAdmin
       .from("game_sessions")
       .update({
@@ -133,8 +138,89 @@ export function mountClassroomRoutes(
         last_activity: new Date().toISOString(),
       })
       .in("classroom_id", classroomIds)
-      .in("status", ["waiting", "playing", "paused"]);
+      .in("status", ["waiting", "playing", "paused"]).abortSignal(signal);
     if (error) throw error;
+  }
+
+  async function announceClassroomEnd(roomCode: string) {
+    // Send the reason before LiveKit reports the deliberate eviction.
+    try {
+      await broadcastClassroomData(roomCode, { type: "CLASSROOM_ENDED" });
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    } catch (error) {
+      logger.warn({
+        protocol: "webrtc",
+        message: "Could not announce classroom closure before eviction",
+        context: { event: "CLASSROOM_END_ANNOUNCEMENT_FAILED", roomCode },
+        err: logError(error),
+      });
+    }
+  }
+
+  async function runClassroomCloseJob(roomCode?: string) {
+    if (!supabaseAdmin) return;
+    const { data, error } = await supabaseAdmin.rpc("claim_classroom_close_job",
+      roomCode ? { p_room_code: roomCode } : {});
+    if (error?.code === "PGRST202") return undefined;
+    if (error) throw error;
+    const job = data?.[0];
+    if (!job) return { evicted: 0, deleted: false, claimed: false };
+    const db = supabaseAdmin;
+    const id = job.classroom_id as string;
+    const claim = job.claim_id as string;
+    const failures: unknown[] = [];
+    let evicted = 0;
+    const attempt = async (
+      step: "board_closed" | "participants_evicted" | "media_deleted" | "attendance_finalized",
+      action: () => Promise<unknown>,
+    ) => {
+      if (job[step]) return;
+      try {
+        const now = Date.now();
+        const { error: claimError } = await db.from("classroom_close_jobs")
+          .update({ claimed_until: new Date(now + 60_000).toISOString() })
+          .eq("classroom_id", id).eq("claim_id", claim).gt("claimed_until", new Date(now).toISOString())
+          .abortSignal(AbortSignal.timeout(5000)).select("classroom_id").single();
+        if (claimError) throw claimError;
+        await action();
+        if (job[step] === undefined) return;
+        const { error: updateError } = await db.from("classroom_close_jobs").update({ [step]: true })
+          .eq("classroom_id", id).eq("claim_id", claim)
+          .abortSignal(AbortSignal.timeout(5000)).select("classroom_id").single();
+        if (updateError) throw updateError;
+        job[step] = true;
+      } catch (failure) {
+        failures.push(failure);
+      }
+    };
+    await attempt("board_closed", () => completeClassroomBoards([id]));
+    await attempt("participants_evicted", async () => {
+      await announceClassroomEnd(job.room_code);
+      evicted = await evictClassroomParticipants(job.room_code, true);
+    });
+    if (job.participants_evicted) await attempt("media_deleted", () => deleteLiveKitRoom(job.room_code, true));
+    if (job.media_deleted) await attempt("attendance_finalized", () =>
+      finalizeClassroomAttendance(db, { id, room_code: job.room_code }, job.ended_at, AbortSignal.timeout(15_000)),
+    );
+
+    if (failures.length) {
+      const attempts = job.attempts + 1;
+      const retryAt = new Date(Date.now() + Math.min(30_000, 5000 * 2 ** Math.min(attempts - 1, 3)));
+      const { error: retryError } = await db.from("classroom_close_jobs").update({
+        attempts, retry_at: retryAt.toISOString(), claimed_until: null, claim_id: null,
+      }).eq("classroom_id", id).eq("claim_id", claim);
+      if (retryError) throw retryError;
+      logger.warn({
+        message: "Classroom closure cleanup will retry",
+        err: logError(failures[0]),
+        context: { event: "CLASSROOM_CLOSE_RETRY", roomCode: job.room_code, attempts },
+      });
+    } else {
+      const { error: deleteError } = await db.from("classroom_close_jobs").delete()
+        .eq("classroom_id", id).eq("claim_id", claim);
+      if (deleteError) throw deleteError;
+    }
+    return { evicted, deleted: job.media_deleted === true, claimed: true };
   }
 
   async function requireClassroomManager(
@@ -863,30 +949,16 @@ export function mountClassroomRoutes(
         throw updateError;
       }
 
-      // LiveKit uses PARTICIPANT_REMOVED for this deliberate class-wide eviction
-      // too. Send a reliable server message first so clients preserve the actual
-      // cause when their disconnect event arrives.
-      try {
-        await broadcastClassroomData(normalizedRoomCode, {
-          type: "CLASSROOM_ENDED",
-        });
-        await new Promise((resolve) => setTimeout(resolve, 150));
-      } catch (broadcastError) {
-        logger.warn({
-          protocol: "webrtc",
-          message: "Could not announce classroom closure before eviction",
-          context: {
-            event: "CLASSROOM_END_ANNOUNCEMENT_FAILED",
-            roomCode: normalizedRoomCode,
-          },
-          err: logError(broadcastError),
-        });
+      const closure = await runClassroomCloseJob(normalizedRoomCode);
+      let evictedParticipantCount = closure?.evicted ?? 0;
+      let livekitDeleted = closure?.deleted ?? false;
+      if (!closure) {
+        await announceClassroomEnd(normalizedRoomCode);
+        await completeClassroomDrawingSessions([normalizedRoomCode]);
+        evictedParticipantCount = await evictClassroomParticipants(normalizedRoomCode);
+        livekitDeleted = await deleteLiveKitRoom(normalizedRoomCode);
+        await finalizeClassroomAttendance(supabaseAdmin, classroom, closedAt);
       }
-      await completeClassroomDrawingSessions([normalizedRoomCode]);
-      const evictedParticipantCount =
-        await evictClassroomParticipants(normalizedRoomCode);
-      const livekitDeleted = await deleteLiveKitRoom(normalizedRoomCode);
-      await finalizeClassroomAttendance(supabaseAdmin, classroom, closedAt);
       await appendClassroomAudit(
         req,
         classroom,
@@ -2268,5 +2340,11 @@ export function mountClassroomRoutes(
   return {
     reconcile: reconcileActiveClassroomAttendance,
     cleanup: cleanupStaleClassrooms,
+    retryClosure: async () => {
+      for (let attempt = 0; attempt < 10; attempt++) {
+        const closure = await runClassroomCloseJob();
+        if (!closure?.claimed) break;
+      }
+    },
   };
 }

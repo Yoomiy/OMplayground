@@ -1,8 +1,10 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { getGameModule } from "@playground/game-logic";
 import {
   cleanupGameSaves,
   persistAdmissionHeartbeat,
   persistGameEnded,
+  persistTerminalGame,
   persistGameRematch,
   persistGameResumed,
   persistGameStopped,
@@ -121,6 +123,28 @@ describe("persistGameEnded", () => {
     expect(payload.ended_at).toBe("2026-04-21T10:00:00.000Z");
     expect(payload.last_activity).toBe("2026-04-21T10:00:00.000Z");
     expect(m.eq).toHaveBeenCalledWith("id", "sess-end");
+  });
+});
+
+describe("persistTerminalGame", () => {
+  it("stages the round and reports a superseded write without confirming it", async () => {
+    const rpc = jest.fn()
+      .mockResolvedValueOnce({ error: null })
+      .mockResolvedValueOnce({ data: "superseded", error: null });
+    const supabase = { rpc } as unknown as SupabaseClient;
+
+    await expect(persistTerminalGame({
+      supabase, sessionId: "session", round: "old-round", completionId: "completion",
+      gameState: { winner: "X" }, endedAt: "2026-04-21T10:00:00.000Z"
+    })).resolves.toBe("superseded");
+
+    expect(rpc).toHaveBeenNthCalledWith(1, "queue_game_round_completion", expect.objectContaining({
+      p_session_id: "session", p_round_id: "old-round", p_completion_id: "completion",
+      p_game_state: { winner: "X" }
+    }));
+    expect(rpc).toHaveBeenNthCalledWith(2, "flush_game_round_completion", {
+      p_session_id: "session", p_round_id: "old-round", p_completion_id: "completion"
+    });
   });
 });
 

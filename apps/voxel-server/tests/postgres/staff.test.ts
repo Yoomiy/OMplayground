@@ -358,8 +358,7 @@ test("native SDK/SQL staff controls change mode and teleport only the verified h
     assert.equal(count(f.room, "audit_log"), 2);
   } finally {
     for (const p of probes) p.socket.terminate();
-    await gateway.close();
-    await wire.close();
+    await wire.close(() => gateway.close());
   }
 });
 

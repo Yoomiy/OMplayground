@@ -243,8 +243,7 @@ test("the real SDK/HTTP self-departure route binds the verified subject, rejects
       /fixture_signature|sb_secret_|Host|Guest/,
     );
   } finally {
-    await gateway.close();
-    await wire.close();
+    await wire.close(() => gateway.close());
   }
 });
 

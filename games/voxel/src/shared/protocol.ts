@@ -1,3 +1,4 @@
+export const SESSION_PROJECTION_PROTOCOL = "playground.voxel.projection";
 import { isInputFrame } from './input.ts';
 import type { Stack } from './content.ts';
 import type { InputFrame } from './input.ts';
@@ -98,6 +99,7 @@ export type ActorDelta = {
 export type ServerMessage =
   | { type: 'joining' }
   | { type: 'chat_changed' }
+  | { type: 'session_projection'; projection: Record<string, unknown> }
   | { type: 'persistence'; available: boolean }
   | LifecycleView
   | { type: 'rules'; epoch: number; mode: GameMode; combat: boolean; explosives: boolean }
@@ -364,6 +366,8 @@ export function parseServerMessage(text: string): ServerMessage | null {
       return exact(v, ['type', 'available']) && typeof v.available === 'boolean'
         ? (v as ServerMessage)
         : null;
+    case 'session_projection':
+      return exact(v, ['type', 'projection']) && object(v.projection) ? (v as ServerMessage) : null;
     case 'joining':
     case 'chat_changed':
       return exact(v, ['type']) ? (v as ServerMessage) : null;

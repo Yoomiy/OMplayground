@@ -219,7 +219,20 @@ try {
   await page.locator(".voxel-session__chat-toggle").click();
   await page.getByText("Previously loaded message", { exact: true }).waitFor();
   const callsBefore = chatCalls;
+  const sessionCallsBefore = sessionCalls;
+  await page.waitForTimeout(10_500);
+  assert.equal(chatCalls, callsBefore, "healthy chat does not periodically fetch");
+  assert(sessionCalls <= sessionCallsBefore + 1, "fallback reads stay bounded");
+  // This fixture's legacy gateway has no projection stream. The world stays
+  // connected while the browser recovers metadata through the HTTP API.
+  await page.waitForFunction(() => (window as any).surfaceRuntime.debug().phase === "playing");
+  const fallbackDeadline = Date.now() + 10_000;
+  while (sessionCalls === sessionCallsBefore && Date.now() < fallbackDeadline)
+    await page.waitForTimeout(100);
+  assert(sessionCalls > sessionCallsBefore, "a connected legacy gateway falls back to HTTP metadata");
+  const metadataReadsBeforeFailure = sessionCalls;
   failed = true;
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await page.waitForFunction(
     () => document.querySelector(".voxel-session-metadata-error") !== null,
     null,
@@ -229,7 +242,7 @@ try {
     .getByText("לא ניתן לטעון את הצ׳אט כעת.", { exact: true })
     .waitFor({ timeout: 15000 });
   assert(chatCalls > callsBefore);
-  assert(sessionCalls >= 2);
+  assert(sessionCalls > metadataReadsBeforeFailure);
   assert(voiceCalls > 0);
   assert.equal(
     await page.getByText("Previously loaded message", { exact: true }).count(),
@@ -310,6 +323,7 @@ try {
     () => (window as any).recordedAudioEvidence,
   );
   failed = false;
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await page.waitForFunction(
     () => document.querySelector(".voxel-session-metadata-error") === null,
     null,

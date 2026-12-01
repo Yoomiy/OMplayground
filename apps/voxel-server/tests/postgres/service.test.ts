@@ -73,7 +73,6 @@ test("production composition verifies real schemas, serves authenticated APIs wi
     await closing;
     assert.doesNotMatch(JSON.stringify(logs), /sb_secret_|private provider/);
   } finally {
-    await service.close();
-    await wire.close();
+    await wire.close(() => service.close());
   }
 });

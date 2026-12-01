@@ -30,6 +30,7 @@ export type DrawingRoomContext =
 
 export interface Room<State = unknown> {
   sessionId: string;
+  round?: string;
   gameId: string;
   gameKey: string;
   drawingContext?: DrawingRoomContext;
@@ -86,6 +87,7 @@ export function getOrCreateRoom<State>(
   sessionId: string,
   meta: {
     gameId: string;
+    round?: string;
     gameKey: string;
     drawingContext?: DrawingRoomContext;
     module: GameModule<State, unknown>;
@@ -111,6 +113,7 @@ export function getOrCreateRoom<State>(
   const resumed = meta.resumedState != null;
   const created: Room<State> = {
     sessionId,
+    round: meta.round,
     gameId: meta.gameId,
     gameKey: meta.gameKey,
     drawingContext: meta.drawingContext,

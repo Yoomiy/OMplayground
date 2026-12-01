@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "buildId": "89976f0a0749b0902a956e317f3479783e09dfb1acf24625930fecd84c3ff8ed",
+  "buildId": "4a2f8ab20aa672e7ff86da9a24c1940b2399ef7a7cc27ada6c6c67a4c56f92d7",
   "inputs": [
     {
       "path": "LICENSE",
@@ -212,7 +212,7 @@
     },
     {
       "path": "src/client/runtime.ts",
-      "hash": "6154b482be30cbea791667ce9e79b5771373b4b5cc695d069f8eba51b2260764"
+      "hash": "e25eb048c276818ccf53dac74c68b06c51c3107c52b72c913c1857dbbeea95d9"
     },
     {
       "path": "src/client/sounds/NOTICE",
@@ -652,7 +652,7 @@
     },
     {
       "path": "src/server/gateway.ts",
-      "hash": "d96d941c4180301c108141cdef3a26965a76e932d3baec2d847f64968ff383c4"
+      "hash": "cdbb0f047488e67413fbbdfba0fe94f308a82ccb4fccf64ef43247b7744bd5c0"
     },
     {
       "path": "src/server/owner-authorization.ts",
@@ -676,7 +676,7 @@
     },
     {
       "path": "src/server/session-projection.ts",
-      "hash": "fb33f668d9a441374d70f502a6fe4aea116b64a050ef40da9d4d82fa86a35c85"
+      "hash": "55bdf07f07b60b010e59d5f45b64657f74bb920d71ad16995e209e4879af7b41"
     },
     {
       "path": "src/server/snapshot-encoder.ts",
@@ -776,7 +776,7 @@
     },
     {
       "path": "src/shared/protocol.ts",
-      "hash": "2b95c2921112076a818f884e09e064e5df619f1c754f54f754b8ae4968d184c0"
+      "hash": "5981ae6717078f98bb93393de0e85b5991477e711c7ad021875c5479a108c9e4"
     },
     {
       "path": "src/shared/recipes.ts",
@@ -902,7 +902,7 @@
     },
     {
       "path": "artifacts/build.json",
-      "hash": "0944ef6f42123887f8907e03640f7c1fd27957a7d3ccd80320369e57c084d28a"
+      "hash": "9e0bef4c35e7f3a04240315d98831a08909945f6ab5c1fc7e3aa98a0653924a0"
     },
     {
       "path": "artifacts/content-bindings.ts",
@@ -918,7 +918,7 @@
     },
     {
       "path": "artifacts/release.json",
-      "hash": "573c07ccef66bdad74321382b834ad54987b340ff2ba8c36011b5b4a8e90fdd3"
+      "hash": "326bb797c18e0d4dfa8acf0d77347db955c8212188da2bb7726232c1e05d5e1d"
     },
     {
       "path": "dist-client/assets/break-DPSoepx8.ogg",
@@ -1045,8 +1045,8 @@
       "hash": "9fa2a5f4e45de30243c0269a36f22ec695d3d68663b468cfa21e2d0c23ffe50d"
     },
     {
-      "path": "dist-client/assets/index-g07UdCvs.js",
-      "hash": "f36e401e61698bf4d48efda9b7717c11bc1ce28b65d614de439ea73aa4a43689"
+      "path": "dist-client/assets/index-aDff3ifu.js",
+      "hash": "d1d53698b8b04b5b1f5ca925888fe82d35d1f7ddb548d7d1269b9fd9455ac2f8"
     },
     {
       "path": "dist-client/assets/ladder1-C_gYzPoM.ogg",
@@ -1226,7 +1226,7 @@
     },
     {
       "path": "dist-client/index.html",
-      "hash": "653bf6e3e647111eb3be732282dd3bff3690dce7a4f21aae927ad9febf2381f4"
+      "hash": "7f542f3d5a8044a06c415254419a48433c2987082e54074c5e049e1a7a6d3437"
     },
     {
       "path": "dist-client/voxel-audio-NOTICE.txt",
@@ -1234,7 +1234,7 @@
     },
     {
       "path": "dist-server/build.json",
-      "hash": "0944ef6f42123887f8907e03640f7c1fd27957a7d3ccd80320369e57c084d28a"
+      "hash": "9e0bef4c35e7f3a04240315d98831a08909945f6ab5c1fc7e3aa98a0653924a0"
     },
     {
       "path": "dist-server/content.json",
@@ -1246,11 +1246,11 @@
     },
     {
       "path": "dist-server/gateway.js",
-      "hash": "fccad333328ae283bc2bedaa699af4f4d95352a3ea58265c1c85fd265d233097"
+      "hash": "d65207c9e0a360d2d50c3f9aa99501b7f4f28fd766e7faee97d2944233503afe"
     },
     {
       "path": "dist-server/gateway.js.map",
-      "hash": "ac982a1b954744663ba7f6bd13b0c3c274e8fff576b8e16b547faf8f8224f46a"
+      "hash": "a51d0916a7ea13f4cdcebbba5120d38e18d5381e963837cd195a8ab1d4b9b7aa"
     },
     {
       "path": "dist-server/room-worker.js",
@@ -1258,7 +1258,7 @@
     },
     {
       "path": "dist-server/room-worker.js.map",
-      "hash": "23047724213ef4bf185f5bcda96c10ab235c42c61e33255bb5723b7efb0cf855"
+      "hash": "b8b74e011462b97b45c5eb7cb1df0fb47ddfbf7c0bce763b4d174de437984766"
     },
     {
       "path": "engine/pkg/.gitignore",

@@ -156,7 +156,6 @@ test("scoped session API reads real metadata across staff partitions and complet
     );
     assert.equal(gateway.rooms.size, 0);
   } finally {
-    await gateway.close();
-    await wire.close();
+    await wire.close(() => gateway.close());
   }
 });

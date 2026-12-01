@@ -1,3 +1,4 @@
+import { createRealtimeRefresh } from "@/lib/realtimeRefresh";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { useChatOutbox, type OutgoingChatMessage } from "./useChatOutbox";
@@ -47,7 +48,7 @@ export function usePersistedSessionChat(sessionId: string | undefined) {
       return;
     if (qErr) {
       setError(qErr.message);
-      return;
+      return false;
     }
     const rows = (data ?? []) as ChatLineRow[];
     setLines(rows.filter((line) => !line.is_deleted).reverse());
@@ -64,8 +65,8 @@ export function usePersistedSessionChat(sessionId: string | undefined) {
       return () => {
         currentScope.active = false;
       };
-    void reload();
-    const ch = supabase
+    const recovery = createRealtimeRefresh("room-chat", reload);
+    recovery.subscribe(() => supabase
       .channel(`session-chat-${sessionId}`)
       .on(
         "postgres_changes",
@@ -75,14 +76,12 @@ export function usePersistedSessionChat(sessionId: string | undefined) {
           table: "chat_messages",
           filter: `session_id=eq.${sessionId}`,
         },
-        () => {
-          void reload();
-        },
+        recovery.refresh,
       )
-      .subscribe();
+    );
     return () => {
       currentScope.active = false;
-      void supabase.removeChannel(ch);
+      recovery.dispose();
     };
   }, [sessionId, reload]);
 

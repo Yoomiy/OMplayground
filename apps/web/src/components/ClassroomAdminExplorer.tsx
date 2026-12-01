@@ -1,3 +1,4 @@
+import { createRealtimeRefresh, legacyPolling } from "@/lib/realtimeRefresh";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { supabase } from "@/lib/supabase";
@@ -72,6 +73,7 @@ export function ClassroomAdminExplorer() {
   const appliedSearch = params.get("classSearch") ?? "";
   const page = Math.max(1, Number.parseInt(params.get("classPage") ?? "1", 10) || 1);
   const selectedId = params.get("classroom");
+  const [checkedAt, setCheckedAt] = useState<number>();
   const [search, setSearch] = useState(appliedSearch);
   const [records, setRecords] = useState<RecordRow[]>([]);
   const [total, setTotal] = useState(0);
@@ -105,8 +107,11 @@ export function ClassroomAdminExplorer() {
       if (!response.ok) throw new Error(body.error || "טעינת רשומות הכיתות נכשלה.");
       setRecords(body.items ?? []);
       setTotal(body.total ?? 0);
+      setCheckedAt(Date.now());
+      return true;
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "טעינת רשומות הכיתות נכשלה.");
+      return false;
     } finally {
       setLoading(false);
     }
@@ -119,24 +124,35 @@ export function ClassroomAdminExplorer() {
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(body.error || "טעינת פרטי הכיתה נכשלה.");
       setDetail(body);
+      return true;
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "טעינת פרטי הכיתה נכשלה.");
+      return false;
     } finally {
       setDetailLoading(false);
     }
   }, [authHeaders]);
 
-  useEffect(() => { void load(); }, [load]);
   useEffect(() => {
+    void load();
     if (selectedId) void loadDetail(selectedId);
     else setDetail(null);
-  }, [loadDetail, selectedId]);
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      void load();
-      if (selectedId) void loadDetail(selectedId);
-    }, 10_000);
-    return () => window.clearInterval(timer);
+    if (legacyPolling("admin")) {
+      const timer = window.setInterval(() => {
+        if (document.hidden) return;
+        void load();
+        if (selectedId) void loadDetail(selectedId);
+      }, 10_000);
+      return () => window.clearInterval(timer);
+    }
+    if (!selectedId) return;
+    const recovery = createRealtimeRefresh("classroom-admin", () => loadDetail(selectedId));
+    recovery.subscribe(() => supabase.channel("playground-classroom-admin", { config: { private: true } })
+      .on("broadcast", { event: "invalidate" }, recovery.refresh)
+      );
+    return () => {
+      recovery.dispose();
+    };
   }, [load, loadDetail, selectedId]);
   useEffect(() => {
     if (!detail) return;
@@ -237,6 +253,11 @@ export function ClassroomAdminExplorer() {
         <h2 className="text-lg font-bold text-slate-900 dark:text-white">כיתות, מפגשים ונוכחות</h2>
         <p className="text-xs text-slate-500 dark:text-white/50">כל הכיתות נשמרות עד למחיקה מפורשת וממוינות לפי השימוש האחרון.</p>
       </div>
+      <button type="button" disabled={loading} onClick={() => {
+        void load();
+        if (selectedId) void loadDetail(selectedId);
+      }}>רענון</button>
+      {checkedAt !== undefined && <time dateTime={new Date(checkedAt).toISOString()}>{new Date(checkedAt).toLocaleTimeString("he-IL")}</time>}
       <button onClick={() => setShowCreate(true)} className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-black text-white hover:bg-indigo-500 shadow-sm">+ צור כיתה חדשה</button>
     </div>
 

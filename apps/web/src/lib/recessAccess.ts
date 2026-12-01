@@ -1,3 +1,4 @@
+import { backendUnavailable } from "./featureRecovery";
 import { supabase } from "@/lib/supabase";
 import {
   isWithinPlaygroundRecess,
@@ -14,6 +15,7 @@ export type PlaygroundAccessResult =
   | {
       allowed: false;
       role?: PlaygroundRole;
+      opensAt?: number;
       reason:
         | "inactive_profile"
         | "missing_profile"
@@ -242,6 +244,48 @@ export function accessAfterCheck(
       message: RECESS_DENIED_MESSAGE,
     };
   return result;
+}
+
+function openingTime(now: Date, snapshot: {
+  defaultWindows: RecessWindow[];
+  classSchedule: ClassRecessSchedule | null;
+}): number | undefined {
+  if (!snapshot.defaultWindows.length &&
+      !snapshot.classSchedule?.exceptions.some((row) => row.is_active && row.mode === "recess")) return;
+  const firstMinute = Math.floor(now.getTime() / 60_000) * 60_000 + 60_000;
+  // Use UTC instants for a weekly schedule in Jerusalem, including clock changes.
+  for (let minute = 0; minute < 8 * 24 * 60; minute++) {
+    const time = firstMinute + minute * 60_000;
+    if (isWithinPlaygroundRecess(new Date(time), snapshot)) return time;
+  }
+}
+
+export async function getPlaygroundAccessSnapshot(
+  userId: string,
+  legacy = false,
+): Promise<{ result: PlaygroundAccessResult; legacy: boolean }> {
+  if (legacy) return { result: await getPlaygroundAccessForUser(userId), legacy: true };
+  const { data, error } = await supabase.rpc("playground_access_snapshot").abortSignal(AbortSignal.timeout(8000));
+  if (error && backendUnavailable(error))
+    return { result: await getPlaygroundAccessForUser(userId), legacy: true };
+  if (error || !data) throw error ?? new Error("Missing playground access snapshot");
+  const profile = data.profile;
+  let result: PlaygroundAccessResult;
+  if (data.admin === true) result = { allowed: true, role: "admin" };
+  else if (!profile) result = { allowed: false, reason: "missing_profile", message: "לא נמצא פרופיל פעיל למשתמש." };
+  else if (!profile.is_active) result = { allowed: false, reason: "inactive_profile", message: "הפרופיל אינו פעיל כרגע." };
+  else if (profile.role === "teacher") result = { allowed: true, role: "teacher" };
+  else if (profile.role !== "kid") result = { allowed: false, reason: "unknown_role", message: "תפקיד המשתמש אינו מוכר." };
+  else if (!profile.grade || !["boy", "girl"].includes(profile.gender))
+    result = { allowed: false, role: "kid", reason: "schedule_error", message: "לא ניתן לבדוק את זמני ההפסקה כרגע." };
+  else {
+    const snapshot = { defaultWindows: data.defaultWindows, classSchedule: data.classSchedule };
+    const now = new Date();
+    result = isWithinPlaygroundRecess(now, snapshot)
+      ? { allowed: true, role: "kid", expiresAt: playgroundRecessEndsAt(now, snapshot) ?? undefined }
+      : { allowed: false, role: "kid", reason: "outside_recess", opensAt: openingTime(now, snapshot), message: RECESS_DENIED_MESSAGE };
+  }
+  return { result, legacy: false };
 }
 
 export async function getPlaygroundAccessForUser(

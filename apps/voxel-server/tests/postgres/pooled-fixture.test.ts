@@ -60,3 +60,12 @@ test("pooled PostgREST fixture preserves the real SQL denial code", async () => 
     await wire.close();
   }
 });
+
+test("the wire fixture closes when gateway drain fails", async () => {
+  const wire = await supabaseWire(db);
+  await assert.rejects(
+    wire.close(async () => { throw new Error("fixture drain failed"); }),
+    /fixture drain failed/,
+  );
+  await assert.rejects(fetch(wire.origin));
+});

@@ -94,6 +94,31 @@ export class SupabaseSessions implements SessionProjection {
     )
       throw new PersistenceError("session_accept");
   }
+  async projectSnapshot(
+    lease: RoomLease,
+    sequence: number,
+    view: SessionView,
+  ): Promise<Record<string, unknown> | boolean> {
+    if (
+      !Number.isSafeInteger(sequence) ||
+      sequence < 1 ||
+      !["playing", "paused", "ended"].includes(view.state) ||
+      view.participants.some((id) => !UUID.test(id))
+    )
+      throw new Error("invalid platform projection");
+    const { data: result, error } = await this.client.rpc("voxel_project_session_snapshot", {
+      ...ownership(lease),
+      p_sequence: sequence,
+      p_state: view.state,
+      p_participants: [...new Set(view.participants)],
+    }).retry(false);
+    if (error?.code === "PGRST202") return this.project(lease, sequence, view);
+    if (error) throw new PersistenceError("session_projection", error);
+    if (result === null) return false;
+    if (typeof result !== "object" || Array.isArray(result))
+      throw new PersistenceError("session_projection_protocol");
+    return result as Record<string, unknown>;
+  }
   async project(
     lease: RoomLease,
     sequence: number,
