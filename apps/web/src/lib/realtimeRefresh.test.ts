@@ -125,4 +125,35 @@ describe("Realtime snapshot recovery", () => {
     await vi.advanceTimersByTimeAsync(300_000);
     expect(read).toHaveBeenCalledTimes(2);
   });
+
+  it("coalesces incoming message reads while hidden without starting a hidden retry timer", async () => {
+    let finish: ((result: boolean) => void) | undefined;
+    const read = vi.fn<() => Promise<boolean>>().mockResolvedValueOnce(true)
+      .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValueOnce(false).mockResolvedValue(true);
+    const recovery = createRealtimeRefresh("inbox", read, 5000);
+    stop = recovery.dispose;
+    recovery.status("SUBSCRIBED");
+    await vi.advanceTimersByTimeAsync(0);
+
+    documentTarget.hidden = true;
+    recovery.refresh();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(1);
+
+    recovery.refreshInBackground();
+    recovery.refreshInBackground();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(2);
+    recovery.refreshInBackground();
+    recovery.refreshInBackground();
+    finish?.(true);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(read).toHaveBeenCalledTimes(3);
+
+    documentTarget.hidden = false;
+    documentTarget.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(read).toHaveBeenCalledTimes(4);
+  });
 });

@@ -22,15 +22,17 @@ export function createRealtimeRefresh(
   let pending = false;
   let obsolete = false;
   let catchUp = false;
+  let backgroundRequested = false;
   let running = false;
   let timer: number | undefined;
   const channels = new Set<() => void>();
 
   const visible = () => !document.hidden && navigator.onLine;
+  const canRead = () => navigator.onLine && (!document.hidden || backgroundRequested);
   const clear = () => window.clearTimeout(timer);
 
   function refresh() {
-    if (stopped || !visible()) return;
+    if (stopped || !canRead()) return;
     clear();
     if (running) {
       obsolete = true;
@@ -40,7 +42,8 @@ export function createRealtimeRefresh(
     pending = true;
     queueMicrotask(() => {
       pending = false;
-      if (stopped || !visible()) return;
+      if (stopped || !canRead()) return;
+      backgroundRequested = false;
       running = true;
       const started = generation;
       const fullSnapshot = catchUp;
@@ -75,6 +78,11 @@ export function createRealtimeRefresh(
 
   function snapshot() {
     catchUp = true;
+    refresh();
+  }
+
+  function refreshInBackground() {
+    backgroundRequested = true;
     refresh();
   }
 
@@ -146,6 +154,7 @@ export function createRealtimeRefresh(
   document.addEventListener("visibilitychange", snapshot);
   return {
     refresh,
+    refreshInBackground,
     snapshot,
     acceptSnapshot,
     status,

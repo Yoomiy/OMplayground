@@ -889,8 +889,8 @@ io.on("connection", (socket) => {
       const persisted = supabaseAdmin && await persistGameRematch({
         supabase: supabaseAdmin, sessionId: room.sessionId,
         round: room.round, nextRoundId: room.round ? vote.id : undefined,
-        gameState: next.state, playerIds: accepted.map(p => p.userId),
-        playerNames: accepted.map(p => p.displayName), ...connectedPayload(next)
+        gameState: next.state, playerIds: next.roster.map(p => p.userId),
+        playerNames: next.roster.map(p => p.displayName), ...connectedPayload(next)
       });
       if (persisted) {
         next.round = persisted.native_round;

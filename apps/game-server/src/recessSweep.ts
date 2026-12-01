@@ -56,9 +56,10 @@ export async function recessEndSweep(
     for (const socket of sockets) {
       const { role, userId } = socket.data;
       const profile = userId ? profiles?.get(userId) : undefined;
-      if (profile && userId && (profile.role !== role || profile.grade !== socket.data.grade || profile.gender !== socket.data.gender)) deps.invalidateAuth?.(userId);
+      const authorityChanged = profile &&
+        (profile.role !== role || profile.grade !== socket.data.grade || profile.gender !== socket.data.gender);
       try {
-        if (profiles && userId && (!profile || !profile.is_active)) {
+        if (profiles && userId && (!profile || !profile.is_active || authorityChanged)) {
           deps.invalidateAuth?.(userId);
           socket.emit("ROOM_EVENT", { sessionId: room.sessionId, kind: "ACCESS_REVOKED" });
         } else {

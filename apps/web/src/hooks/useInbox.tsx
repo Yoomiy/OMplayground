@@ -49,7 +49,8 @@ function useInboxState(userId?: string) {
   const threadVersion = useRef(0),
     historyVersion = useRef(0);
   const baseline = useRef(false),
-    seen = useRef(new Set<string>());
+    seen = useRef(new Set<string>()),
+    incomingBeforeBaseline = useRef(new Set<string>());
   const requests = useRef(new Map<string, { text: string; id: string }>());
   const threadRows = useRef(threads);
   threadRows.current = threads;
@@ -155,10 +156,12 @@ function useInboxState(userId?: string) {
         if (!older) {
           const incoming = next
             .map((t) => t.lastMessage)
-            .filter((m) => m.to_kid_id === userId && !m.is_read && !seen.current.has(m.id));
-          if (baseline.current && incoming.length)
+            .filter((m) => m.to_kid_id === userId && !m.is_read && !seen.current.has(m.id) &&
+              (baseline.current || incomingBeforeBaseline.current.has(m.id)));
+          if (incoming.length)
             setArrivals((previous) => [...previous, ...incoming].slice(-30));
           baseline.current = true;
+          incomingBeforeBaseline.current.clear();
         }
         for (const t of next) seen.current.add(t.lastMessage.id);
         if (seen.current.size > 2000) seen.current = new Set([...seen.current].slice(-1000));
@@ -196,11 +199,17 @@ function useInboxState(userId?: string) {
     const recovery = createRealtimeRefresh(
       "inbox", async () => (await refetch(false, false, false)) === true, 15_000, setThreadConnection,
     );
-    const onMessage = (payload: { new: unknown }) => {
+    const onMessage = (payload: { eventType: string; new: unknown }) => {
       const message = payload.new as Partial<Message>;
       const partnerId = message.from_kid_id === userId ? message.to_kid_id : message.from_kid_id;
       if (!partnerId || partnerId === activeRef.current) historyRecovery.refresh();
-      recovery.refresh();
+      if (payload.eventType === "INSERT" && message.to_kid_id === userId) {
+        if (!baseline.current && typeof message.id === "string")
+          incomingBeforeBaseline.current.add(message.id);
+        recovery.refreshInBackground();
+      } else {
+        recovery.refresh();
+      }
     };
     recovery.subscribe(() => supabase.channel(`inbox:${userId}`)
       .on("postgres_changes", {

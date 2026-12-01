@@ -20,7 +20,7 @@ import {
 } from "@/lib/challengePresentation";
 import { useAuth } from "@/hooks/useAuth";
 import { respondChallenge, resolveChallenges } from "@/lib/challengeApi";
-import { parseInvitations } from "@/lib/challengePayload";
+import { invitationRefreshDelay, parseInvitations } from "@/lib/challengePayload";
 import { backendUnavailable, FeatureRequestError, FeatureRetryGate } from "@/lib/featureRecovery";
 import { reportCaughtError } from "@/utils/telemetry";
 
@@ -73,6 +73,7 @@ export function ChallengeDock() {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [open, setOpen] = useState(false);
+  const refreshInvitations = useRef<(() => void) | null>(null);
   const [clearing, setClearing] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -290,7 +291,9 @@ export function ChallengeDock() {
       });
     };
     let fetching = false;
-    let deadline: number | undefined;
+    let refreshTimer: number | undefined;
+    let checkedDeadline: string | undefined;
+    let deadlineChecks = 0;
     let legacyTimer: number | undefined;
     const rollback = legacyPolling("challenges");
     let refreshRequest: AbortController | null = null;
@@ -327,10 +330,21 @@ export function ChallengeDock() {
           );
         }
         const next = parseInvitations(data);
-        window.clearTimeout(deadline);
-        const refreshAt = Date.parse(snapshot?.data?.refreshAt ?? "");
-        if (Number.isFinite(refreshAt))
-          deadline = window.setTimeout(recovery.snapshot, Math.max(0, refreshAt - Date.now()) + 50);
+        window.clearTimeout(refreshTimer);
+        if (snapshot?.data?.refreshAt !== checkedDeadline) {
+          checkedDeadline = undefined;
+          deadlineChecks = 0;
+        }
+        const schedule = !legacy && invitationRefreshDelay(snapshot?.data, next.length > 0, deadlineChecks);
+        if (schedule) {
+          refreshTimer = window.setTimeout(() => {
+            if (schedule.deadline && !document.hidden && navigator.onLine) {
+              checkedDeadline = schedule.deadline;
+              deadlineChecks++;
+            }
+            recovery.snapshot();
+          }, schedule.delay);
+        }
         retryGate.success();
         const priorRows = rowsRef.current;
         for (const row of next)
@@ -421,6 +435,7 @@ export function ChallengeDock() {
       )
     );
     recovery.refresh();
+    refreshInvitations.current = recovery.snapshot;
     const onRefresh = recovery.refresh;
     const onRetry = () => void refresh(true);
     window.addEventListener("challenges-retry", onRetry);
@@ -429,12 +444,16 @@ export function ChallengeDock() {
       ++generation.current;
       refreshRequest?.abort();
       recovery.dispose();
-      window.clearTimeout(deadline);
+      refreshInvitations.current = null;
+      window.clearTimeout(refreshTimer);
       window.clearInterval(legacyTimer);
       window.removeEventListener("challenges-changed", onRefresh);
       window.removeEventListener("challenges-retry", onRetry);
     };
   }, [user?.id, enter, showToast]);
+  useEffect(() => {
+    if (open) refreshInvitations.current?.();
+  }, [open]);
   async function remove(ids: string[]) {
     const epoch = generation.current;
     const resolving = rowsRef.current.filter((row) => ids.includes(row.id));

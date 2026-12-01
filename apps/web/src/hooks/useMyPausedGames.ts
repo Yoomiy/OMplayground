@@ -11,12 +11,20 @@ export interface MyPausedGameRow {
   host_name: string;
   game_id: string;
   last_activity: string | null;
+  player_ids: string[];
   connected_player_ids: string[];
   connected_player_names: string[];
   classroom_id: string | null;
   games: { name_he: string; game_url: string } | null;
   voxel_presence_expires_at: string | null;
   game_challenges?: { withdrawn_by: string | null }[];
+}
+
+type PresenceUpdate = Pick<MyPausedGameRow, "last_activity" | "voxel_presence_expires_at">;
+const timestamp = (value: string | null) => value === null ? -Infinity : Date.parse(value);
+function compareActivity(left: MyPausedGameRow, right: MyPausedGameRow) {
+  return timestamp(right.last_activity) - timestamp(left.last_activity) ||
+    right.id.localeCompare(left.id);
 }
 
 /**
@@ -33,7 +41,12 @@ export function useMyPausedGames(userId: string | undefined, gender: "boy" | "gi
   const prevUserIdRef = useRef<string | undefined>(undefined);
 
   const rowsRef = useRef<MyPausedGameRow[]>([]);
-  rowsRef.current = rows;
+  const presenceDuringRead = useRef<Map<string, PresenceUpdate> | null>(null);
+  const replaceRows = useCallback((next: MyPausedGameRow[]) => {
+    rowsRef.current = next;
+    setRows(next);
+    setNow(Date.now());
+  }, []);
   const userIdRef = useRef<string | undefined>(userId);
   userIdRef.current = userId;
 
@@ -41,22 +54,25 @@ export function useMyPausedGames(userId: string | undefined, gender: "boy" | "gi
     async (manual = false) => {
       if (userIdRef.current !== userId) return;
       if (!userId) {
-        setRows([]);
+        replaceRows([]);
         setLoading(false);
         return;
       }
       if (!retryGate.current.allows(manual)) return;
       const version = ++requestVersion.current;
+      const updates = new Map<string, PresenceUpdate>();
+      presenceDuringRead.current = updates;
       try {
         const { data, error } = await supabase
           .from("game_sessions")
           .select(
-            "id, status, host_name, game_id, last_activity, classroom_id, connected_player_ids, connected_player_names, voxel_presence_expires_at, games ( name_he, game_url ), game_challenges ( withdrawn_by )",
+            "id, status, host_name, game_id, last_activity, classroom_id, player_ids, connected_player_ids, connected_player_names, voxel_presence_expires_at, games ( name_he, game_url ), game_challenges ( withdrawn_by )",
           )
           .in("status", ["paused", "playing"])
           .contains("player_ids", [userId])
           .is("classroom_id", null)
-          .order("last_activity", { ascending: false })
+          .order("last_activity", { ascending: false, nullsFirst: false })
+          .order("id", { ascending: false })
           .limit(20)
           .abortSignal(AbortSignal.timeout(8000));
         if (userIdRef.current !== userId || version !== requestVersion.current) return;
@@ -64,8 +80,14 @@ export function useMyPausedGames(userId: string | undefined, gender: "boy" | "gi
           throw new FeatureRequestError("Paused games unavailable", backendUnavailable(error));
         if (!Array.isArray(data) || !data.every((row) => Array.isArray(row?.connected_player_ids)))
           throw new Error("INVALID_PAUSED_GAMES");
-        setRows(data as unknown as MyPausedGameRow[]);
-        setNow(Date.now());
+        const next = (data as unknown as MyPausedGameRow[]).map((row) => {
+          const update = updates.get(row.id);
+          if (update && timestamp(update.last_activity) >= timestamp(row.last_activity) &&
+              timestamp(update.voxel_presence_expires_at) >= timestamp(row.voxel_presence_expires_at))
+            return { ...row, ...update };
+          return row;
+        });
+        replaceRows(next.sort(compareActivity));
         setError("");
         retryGate.current.success();
         return true;
@@ -79,15 +101,16 @@ export function useMyPausedGames(userId: string | undefined, gender: "boy" | "gi
         });
         return false;
       } finally {
+        if (presenceDuringRead.current === updates) presenceDuringRead.current = null;
         if (userIdRef.current === userId && version === requestVersion.current) setLoading(false);
       }
     },
-    [userId],
+    [userId, replaceRows],
   );
 
   useEffect(() => {
     if (!userId || !gender) {
-      setRows([]);
+      replaceRows([]);
       setLoading(false);
       prevUserIdRef.current = undefined;
       return;
@@ -97,7 +120,7 @@ export function useMyPausedGames(userId: string | undefined, gender: "boy" | "gi
     prevUserIdRef.current = userId;
     if (userChanged) {
       retryGate.current.success();
-      setRows([]);
+      replaceRows([]);
       setError("");
       setLoading(true);
     }
@@ -108,7 +131,7 @@ export function useMyPausedGames(userId: string | undefined, gender: "boy" | "gi
       .on("postgres_changes", {
         event: "*", schema: "public", table: "game_sessions", filter: `gender=eq.${gender}`,
       }, (payload) => {
-        const row = payload.new as Partial<MyPausedGameRow> & { player_ids?: string[] };
+        const row = payload.new as Partial<MyPausedGameRow>;
         const previous = rowsRef.current.find((item) => item.id === (row.id ?? (payload.old as { id?: string }).id));
         const relevant = row.player_ids?.includes(userId) &&
           (row.status === "playing" || row.status === "paused") &&
@@ -116,12 +139,25 @@ export function useMyPausedGames(userId: string | undefined, gender: "boy" | "gi
         if (!relevant && !previous) return;
         if (payload.eventType === "UPDATE" && relevant && previous &&
           previous.status === row.status && previous.host_name === row.host_name &&
-          previous.game_id === row.game_id && previous.last_activity === row.last_activity &&
-          previous.voxel_presence_expires_at === row.voxel_presence_expires_at &&
-          previous.classroom_id === row.classroom_id &&
+          previous.game_id === row.game_id && previous.classroom_id === row.classroom_id &&
+          JSON.stringify(previous.player_ids) === JSON.stringify(row.player_ids) &&
           JSON.stringify(previous.connected_player_ids) === JSON.stringify(row.connected_player_ids) &&
-          JSON.stringify(previous.connected_player_names) === JSON.stringify(row.connected_player_names)
-        ) return;
+          JSON.stringify(previous.connected_player_names) === JSON.stringify(row.connected_player_names) &&
+          row.last_activity !== undefined && row.voxel_presence_expires_at !== undefined
+        ) {
+          if (previous.last_activity === row.last_activity &&
+              previous.voxel_presence_expires_at === row.voxel_presence_expires_at) return;
+          if (typeof row.voxel_presence_expires_at === "string" &&
+              timestamp(row.last_activity) >= timestamp(previous.last_activity) &&
+              timestamp(row.voxel_presence_expires_at) >= timestamp(previous.voxel_presence_expires_at)) {
+            const update = { last_activity: row.last_activity, voxel_presence_expires_at: row.voxel_presence_expires_at };
+            presenceDuringRead.current?.set(previous.id, update);
+            replaceRows(rowsRef.current.map((item) =>
+              item.id === previous.id ? { ...item, ...update } : item,
+            ).sort(compareActivity));
+            return;
+          }
+        }
         recovery.refresh();
       })
       .on("postgres_changes", {
@@ -138,7 +174,7 @@ export function useMyPausedGames(userId: string | undefined, gender: "boy" | "gi
       ++requestVersion.current;
       window.clearInterval(presenceTimer);
     };
-  }, [userId, gender, refetch]);
+  }, [userId, gender, refetch, replaceRows]);
 
   useEffect(() => {
     const deadlines = rows
