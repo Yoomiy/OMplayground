@@ -59,7 +59,7 @@ import {
   persistChildSpectatorPresence
 } from "./sessionPersistence";
 import {
-  cleanupStalePausedSessions,
+  cleanupGameSaves,
   persistAdmissionHeartbeat,
   persistGameEnded,
   persistGamePaused,
@@ -2588,9 +2588,7 @@ const recessTimer = setInterval(() => {
 }, RECESS_TICK_MS);
 recessTimer.unref?.();
 
-/** Stale-pause cleanup: pause → completed for rooms untouched for >24h. */
-const STALE_PAUSE_MS = 24 * 60 * 60 * 1000;
-const CLEANUP_TICK_MS = 60 * 60 * 1000;
+const GAME_SAVE_CLEANUP_TICK_MS = 60_000;
 const completionRetry = setInterval(() => {
   for (const id of pendingCompletions.ids()) observeBackgroundTask(logger, pendingCompletions.flush(id), "COMPLETION_RETRY_FAILED", { sessionId: id });
 }, 5000);
@@ -2620,13 +2618,10 @@ const cleanupTimer = setInterval(() => {
   if (!supabaseAdmin) return;
   observeBackgroundTask(
     logger,
-    cleanupStalePausedSessions({
-      supabase: supabaseAdmin,
-      olderThanMs: STALE_PAUSE_MS
-    }),
-    "STALE_PAUSED_SESSION_CLEANUP_FAILED"
+    cleanupGameSaves(supabaseAdmin),
+    "GAME_SAVE_CLEANUP_FAILED"
   );
-}, CLEANUP_TICK_MS);
+}, GAME_SAVE_CLEANUP_TICK_MS);
 cleanupTimer.unref?.();
 
 server.listen(PORT, () => {

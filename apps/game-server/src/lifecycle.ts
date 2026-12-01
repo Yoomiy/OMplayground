@@ -175,27 +175,7 @@ export async function persistAdmissionHeartbeat(
   if (error) throw error;
 }
 
-export interface CleanupStalePausedArgs {
-  supabase: SupabaseClient;
-  /** Sessions untouched for longer than this roll over to 'completed'. */
-  olderThanMs: number;
-  now?: Date;
-}
-
-/**
- * Single UPDATE that ages out `paused` sessions so `SavedGames` doesn't
- * accumulate forever. Intended to run on a low-frequency timer.
- */
-export async function cleanupStalePausedSessions(
-  args: CleanupStalePausedArgs
-): Promise<void> {
-  const now = args.now ?? new Date();
-  const cutoff = new Date(now.getTime() - args.olderThanMs).toISOString();
-  const { error } = await args.supabase
-    .from("game_sessions")
-    .update({ status: "completed", ended_at: now.toISOString() })
-    .eq("status", "paused")
-    .not("invitation_code", "like", "class-draw-%")
-    .lt("last_activity", cutoff);
+export async function cleanupGameSaves(supabase: SupabaseClient): Promise<void> {
+  const { error } = await supabase.rpc("cleanup_game_saves");
   if (error) throw error;
 }
