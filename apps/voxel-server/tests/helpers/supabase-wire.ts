@@ -194,12 +194,17 @@ export async function supabaseWire(db: PostgresTestDatabase) {
     secret,
     objects,
     control,
-    async close() {
-      const closing = new Promise<void>((resolve) =>
-        http.close(() => resolve()),
-      );
-      http.closeAllConnections();
-      await closing;
+    async close(drain?: () => Promise<void>) {
+      try {
+        // The gateway still needs this provider to flush its pending writes.
+        await drain?.();
+      } finally {
+        const closing = new Promise<void>((resolve) =>
+          http.close(() => resolve()),
+        );
+        http.closeAllConnections();
+        await closing;
+      }
     },
   };
 }

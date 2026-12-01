@@ -68,6 +68,7 @@ jobs:
       - run: npm test --workspace @playground/voxel-server
       - run: npm run test:integration --workspace @playground/voxel-server
       - run: npm run test:postgres --workspace @playground/voxel-server
+        timeout-minutes: 15
         env:
           VOXEL_TEST_POSTGRES: '1'
           PGHOST: 127.0.0.1
