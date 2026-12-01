@@ -105,7 +105,7 @@ test('a saved lobby keeps its returning host during reload, then transfers on ti
     old.join('host', 'מארח', 'old-host', 'waiting', 0);
     old.join('friend', 'חבר', 'old-friend', 'waiting', 0);
     const restored = new PlatformSeats('host');
-    restoreSeats(restored, { version: 1, sessionId: 'session', expiresAt: PAUSED_RETENTION_MS, waiting: true,
+    restoreSeats(restored, { version: 2, sessionId: 'session', expiresAt: PAUSED_RETENTION_MS, waiting: true,
       progress: { blueScore: 0, orangeScore: 0, regulationStepsRemaining: 18000, regulationCutoffResolved: false },
       ...captureSeats(old) }, ['host', 'friend']);
     restored.retainHostUntil(30_000);
@@ -178,7 +178,7 @@ test('paused departures preserve roster and signed checkpoints restore disconnec
   seats.retainRoster(); seats.leave('socket', true, 0, true); seats.leave('late-socket', true, 0, true);
   seats.expire(PAUSED_RETENTION_MS);
   assert.equal(seats.humans().length, 2);
-  const payload: SavedRoom = { version: 1, sessionId: 'session', waiting: false, expiresAt: PAUSED_RETENTION_MS,
+  const payload: SavedRoom = { version: 2, sessionId: 'session', waiting: false, expiresAt: PAUSED_RETENTION_MS,
     progress: { blueScore: 2, orangeScore: 1, regulationStepsRemaining: 1200, regulationCutoffResolved: false }, ...captureSeats(seats) };
   const checkpoints = new RoomCheckpoints('stable-fixture-secret');
   const signed = checkpoints.sign(payload);
@@ -190,6 +190,10 @@ test('paused departures preserve roster and signed checkpoints restore disconnec
   assert.equal(checkpoints.read(signed, 'other-session', 1), null);
   assert.equal(checkpoints.read(signed, 'session', PAUSED_RETENTION_MS), null);
   assert.equal(new RoomCheckpoints('different-secret').read(signed, 'session', 1), null);
+  const dayMs = 24 * 60 * 60_000;
+  const legacy = checkpoints.sign({ ...payload, version: 1, expiresAt: dayMs });
+  assert.deepEqual(checkpoints.read(legacy, 'session', 29 * dayMs), payload);
+  assert.equal(checkpoints.read(legacy, 'session', 30 * dayMs), null);
   const restored = new PlatformSeats('host');
   restoreSeats(restored, payload, ['host']);
   assert.equal(restored.humans().length, 1);

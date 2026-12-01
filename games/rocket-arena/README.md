@@ -72,7 +72,7 @@ Verified identity, invitations, membership, gender and per-child recess policy
 are enforced on the server. Transport connection IDs are separate from stable
 car slots and durable session membership. Transient loss reserves a seat for
 30 seconds. An empty/paused room saves a signed checkpoint in Supabase for
-24 hours and releases live simulation capacity. Recovery starts paused at a
+30 days and releases live simulation capacity. Recovery starts paused at a
 fresh kickoff; a live pause preserves the exact physical state. Rematches keep
 the platform session but rotate room/allocation/transport lifetimes.
 

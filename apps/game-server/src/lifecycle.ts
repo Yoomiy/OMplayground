@@ -111,7 +111,7 @@ export async function persistRecessPause(
   args: PersistRecessPauseArgs
 ): Promise<void> {
   const now = args.now ?? new Date().toISOString();
-  const { error } = await args.supabase
+  const { data, error } = await args.supabase
     .from("game_sessions")
     .update({
       status: "paused",
@@ -120,8 +120,12 @@ export async function persistRecessPause(
       connected_player_names: args.connectedPlayerNames ?? [],
       last_activity: now
     })
-    .eq("id", args.sessionId);
+    .eq("id", args.sessionId)
+    .in("status", ["waiting", "playing", "paused"])
+    .select("id")
+    .maybeSingle();
   if (error) throw error;
+  if (!data) throw new Error("SESSION_COMPLETED");
 }
 
 export const persistGamePaused = persistRecessPause;
@@ -136,9 +140,9 @@ export interface PersistGameResumedArgs {
 
 export async function persistGameResumed(
   args: PersistGameResumedArgs
-): Promise<void> {
+): Promise<boolean> {
   const now = args.now ?? new Date().toISOString();
-  const { error } = await args.supabase
+  const { data, error } = await args.supabase
     .from("game_sessions")
     .update({
       status: "playing",
@@ -146,8 +150,12 @@ export async function persistGameResumed(
       connected_player_names: args.connectedPlayerNames,
       last_activity: now
     })
-    .eq("id", args.sessionId);
+    .eq("id", args.sessionId)
+    .eq("status", "paused")
+    .select("id")
+    .maybeSingle();
   if (error) throw error;
+  return data !== null;
 }
 
 export async function persistAdmissionHeartbeat(
@@ -175,27 +183,7 @@ export async function persistAdmissionHeartbeat(
   if (error) throw error;
 }
 
-export interface CleanupStalePausedArgs {
-  supabase: SupabaseClient;
-  /** Sessions untouched for longer than this roll over to 'completed'. */
-  olderThanMs: number;
-  now?: Date;
-}
-
-/**
- * Single UPDATE that ages out `paused` sessions so `SavedGames` doesn't
- * accumulate forever. Intended to run on a low-frequency timer.
- */
-export async function cleanupStalePausedSessions(
-  args: CleanupStalePausedArgs
-): Promise<void> {
-  const now = args.now ?? new Date();
-  const cutoff = new Date(now.getTime() - args.olderThanMs).toISOString();
-  const { error } = await args.supabase
-    .from("game_sessions")
-    .update({ status: "completed", ended_at: now.toISOString() })
-    .eq("status", "paused")
-    .not("invitation_code", "like", "class-draw-%")
-    .lt("last_activity", cutoff);
+export async function cleanupGameSaves(supabase: SupabaseClient): Promise<void> {
+  const { error } = await supabase.rpc("cleanup_game_saves");
   if (error) throw error;
 }

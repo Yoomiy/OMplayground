@@ -2,10 +2,11 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { MatchFlowState } from '../systems/match-flow.js';
 import type { PlatformSeats } from './seats.js';
 
-export const PAUSED_RETENTION_MS = 24 * 60 * 60_000;
+const DAY_MS = 24 * 60 * 60_000;
+export const PAUSED_RETENTION_MS = 30 * DAY_MS;
 export type SavedProgress = Pick<MatchFlowState, 'blueScore' | 'orangeScore' | 'regulationStepsRemaining' | 'regulationCutoffResolved'>;
 export interface SavedRoom {
-  version: 1;
+  version: 2;
   sessionId: string;
   expiresAt: number;
   waiting: boolean;
@@ -15,6 +16,7 @@ export interface SavedRoom {
   pending: { userId: string; name: string; actorId: string | null }[];
   banned: string[];
 }
+type CheckpointPayload = Omit<SavedRoom, 'version'> & { version: 1 | 2 };
 
 function canonicalJson(value: unknown): string {
   const ordered = (item: unknown): unknown => {
@@ -30,22 +32,28 @@ function canonicalJson(value: unknown): string {
 /** The app can write game_state; only server-signed checkpoints may resume it. */
 export class RoomCheckpoints {
   constructor(private readonly secret: string) {}
-  sign(payload: SavedRoom): { payload: SavedRoom; signature: string } {
+  sign(payload: CheckpointPayload): { payload: CheckpointPayload; signature: string } {
     return { payload, signature: this.mac(payload).toString('hex') };
   }
   read(value: unknown, sessionId: string, now = Date.now()): SavedRoom | null {
     try {
-      const signed = value as { payload: SavedRoom; signature: string };
+      const signed = value as { payload: CheckpointPayload; signature: string };
       if (!signed || typeof signed.signature !== 'string' || !/^[0-9a-f]{64}$/.test(signed.signature)) return null;
       const expected = this.mac(signed.payload);
       if (!timingSafeEqual(expected, Buffer.from(signed.signature, 'hex'))) return null;
       const payload = signed.payload;
-      if (payload.version !== 1 || payload.sessionId !== sessionId || !Number.isFinite(payload.expiresAt)
-        || payload.expiresAt <= now || payload.seats.length !== 8 || payload.pending.length > 8) return null;
-      return payload;
+      if ((payload.version !== 1 && payload.version !== 2) || payload.sessionId !== sessionId
+        || !Number.isFinite(payload.expiresAt) || payload.seats.length !== 8 || payload.pending.length > 8) return null;
+      // Version 1 signed a one-day expiry. Recover the original pause time
+      // before extending the window for an existing save.
+      const expiresAt = payload.version === 1
+        ? payload.expiresAt - DAY_MS + PAUSED_RETENTION_MS
+        : payload.expiresAt;
+      if (!Number.isFinite(expiresAt) || expiresAt <= now) return null;
+      return { ...payload, version: 2, expiresAt };
     } catch { return null; }
   }
-  private mac(payload: SavedRoom): Buffer {
+  private mac(payload: CheckpointPayload): Buffer {
     // Postgres jsonb changes object-key order; signatures must survive that round trip.
     return createHmac('sha256', this.secret).update('rocket-checkpoint-v1\0').update(canonicalJson(payload)).digest();
   }

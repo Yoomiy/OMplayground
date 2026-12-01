@@ -36,7 +36,7 @@ export function wobbleError(code: string): string {
     SESSION_COMPLETED: 'המפגש הסתיים. אפשר לפתוח משחק חדש מהבית.',
     SESSION_RECOVERING: 'השרת משחזר את החדר. מתחברים מחדש…',
     SAVE_UNAVAILABLE: 'לא ניתן לשחזר את השמירה. השמירה הקודמת נשמרה לבדיקת התקלה.',
-    SAVE_EXPIRED: 'עברו 24 שעות והשמירה אינה זמינה עוד.',
+    SAVE_EXPIRED: 'עברו 30 ימים והשמירה אינה זמינה עוד.',
     INCOMPATIBLE_SESSION: 'השמירה נוצרה בגרסה אחרת ואינה תואמת לגרסה הנוכחית.',
     REMOVED_FROM_ROOM: 'הוסרת מהחדר.',
     NOT_IN_ROSTER: 'אין לך עוד מקום שמור במפגש הזה.',

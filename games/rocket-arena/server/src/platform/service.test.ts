@@ -10,7 +10,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 const secret = 'fixture-recovery-secret-more-than-32-characters';
 const signer = new RoomCheckpoints(secret);
 function savedSession(id: string): PlatformSession {
-  const checkpoint: SavedRoom = { version: 1, sessionId: id, expiresAt: Date.now() + PAUSED_RETENTION_MS - 60_000,
+  const checkpoint: SavedRoom = { version: 2, sessionId: id, expiresAt: Date.now() + PAUSED_RETENTION_MS - 60_000,
     waiting: false, hostUserId: 'kid', pending: [], banned: [],
     progress: { blueScore: 2, orangeScore: 1, regulationStepsRemaining: 1234, regulationCutoffResolved: false },
     seats: Array.from({ length: 8 }, (_, index) => ({ actorId: `rocket-${index}`, bot: index === 1,

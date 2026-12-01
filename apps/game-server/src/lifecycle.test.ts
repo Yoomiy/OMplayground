@@ -1,9 +1,10 @@
 import { getGameModule } from "@playground/game-logic";
 import {
-  cleanupStalePausedSessions,
+  cleanupGameSaves,
   persistAdmissionHeartbeat,
   persistGameEnded,
   persistGameRematch,
+  persistGameResumed,
   persistGameStopped,
   persistRecessPause
 } from "./lifecycle";
@@ -11,8 +12,7 @@ import { assignPlayer, deleteRoom, getOrCreateRoom, type DrawingRoomContext } fr
 
 /**
  * Layer 2 — persistence boundaries for game lifecycle. Uses a chained
- * mock Supabase builder so we can assert both the column payload and the
- * .eq/.lt filters each helper applies.
+ * mock Supabase builder so we can assert the column payload and session ID.
  */
 function makeMockSupabase() {
   // PostgREST-style thenable: each filter method returns the same builder so
@@ -20,34 +20,34 @@ function makeMockSupabase() {
   const builder: {
     eq: jest.Mock;
     in: jest.Mock;
-    not: jest.Mock;
-    lt: jest.Mock;
+    select: jest.Mock;
+    maybeSingle: jest.Mock;
     then: (
       resolve: (v: { data: null; error: null }) => void
     ) => void;
   } = {
     eq: jest.fn(),
     in: jest.fn(),
-    not: jest.fn(),
-    lt: jest.fn(),
+    select: jest.fn(),
+    maybeSingle: jest.fn().mockResolvedValue({ data: { id: "saved-session" }, error: null }),
     then: (resolve) => resolve({ data: null, error: null })
   };
   builder.eq.mockReturnValue(builder);
   builder.in.mockReturnValue(builder);
-  builder.not.mockReturnValue(builder);
-  builder.lt.mockReturnValue(builder);
+  builder.select.mockReturnValue(builder);
   const update = jest.fn().mockReturnValue(builder);
   const from = jest.fn().mockReturnValue({ update });
+  const rpc = jest.fn().mockResolvedValue({ error: null });
   return {
-    supabase: { from } as unknown as Parameters<
+    supabase: { from, rpc } as unknown as Parameters<
       typeof persistGameEnded
     >[0]["supabase"],
     from,
     update,
     eq: builder.eq,
     in: builder.in,
-    not: builder.not,
-    lt: builder.lt
+    maybeSingle: builder.maybeSingle,
+    rpc
   };
 }
 
@@ -201,31 +201,47 @@ describe("persistRecessPause", () => {
     expect(payload.game_state).toEqual(snapshot);
     expect(payload.last_activity).toBe("2026-04-21T10:30:00.000Z");
     expect(m.eq).toHaveBeenCalledWith("id", "sess-recess");
+    expect(m.in).toHaveBeenCalledWith("status", ["waiting", "playing", "paused"]);
+  });
+
+  it("fails a stale pause after the session has completed", async () => {
+    const m = makeMockSupabase();
+    m.maybeSingle.mockResolvedValue({ data: null, error: null });
+    await expect(persistRecessPause({
+      supabase: m.supabase,
+      sessionId: "expired",
+      gameState: { board: ["X"] }
+    })).rejects.toThrow("SESSION_COMPLETED");
   });
 });
 
-describe("cleanupStalePausedSessions", () => {
-  it("ages only paused rows whose last_activity is older than the cutoff", async () => {
+describe("persistGameResumed", () => {
+  it.each([true, false])("reports whether the paused row was resumed (%s)", async (updated) => {
     const m = makeMockSupabase();
-    const now = new Date("2026-04-22T12:00:00.000Z");
-    await cleanupStalePausedSessions({
+    m.maybeSingle.mockResolvedValue({ data: updated ? { id: "room" } : null, error: null });
+    await expect(persistGameResumed({
       supabase: m.supabase,
-      olderThanMs: 24 * 60 * 60 * 1000,
-      now
-    });
+      sessionId: "room",
+      connectedPlayerIds: ["host"],
+      connectedPlayerNames: ["Host"]
+    })).resolves.toBe(updated);
 
-    expect(m.from).toHaveBeenCalledWith("game_sessions");
-    const payload = m.update.mock.calls[0][0] as {
-      status: string;
-      ended_at: string;
-    };
-    expect(payload.status).toBe("completed");
-    expect(payload.ended_at).toBe(now.toISOString());
+    expect(m.eq).toHaveBeenCalledWith("id", "room");
     expect(m.eq).toHaveBeenCalledWith("status", "paused");
-    expect(m.not).toHaveBeenCalledWith("invitation_code", "like", "class-draw-%");
-    expect(m.lt).toHaveBeenCalledWith(
-      "last_activity",
-      "2026-04-21T12:00:00.000Z"
-    );
+  });
+});
+
+describe("cleanupGameSaves", () => {
+  it("calls the database save-retention policy", async () => {
+    const m = makeMockSupabase();
+    await cleanupGameSaves(m.supabase);
+    expect(m.rpc).toHaveBeenCalledWith("cleanup_game_saves");
+  });
+
+  it("surfaces cleanup failures to the scheduler", async () => {
+    const m = makeMockSupabase();
+    const error = new Error("cleanup unavailable");
+    m.rpc.mockResolvedValue({ error });
+    await expect(cleanupGameSaves(m.supabase)).rejects.toBe(error);
   });
 });
