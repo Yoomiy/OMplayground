@@ -1,3 +1,4 @@
+import { createRealtimeRefresh } from "@/lib/realtimeRefresh";
 import { useEffect, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { freshSessionPresence } from "@/lib/sessionPresence";
@@ -57,7 +58,7 @@ export function useOpenGames(userId: string | undefined, gender: "boy" | "girl" 
     const retryGate = new FeatureRetryGate();
 
     const refetch = async () => {
-      if (!retryGate.allows()) return;
+      if (!retryGate.allows()) return false;
       try {
         const { data, error } = await supabase
           .from("game_sessions")
@@ -90,6 +91,7 @@ export function useOpenGames(userId: string | undefined, gender: "boy" | "girl" 
           appArea: "open-games",
           operation: "list",
         });
+        return false;
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -101,11 +103,11 @@ export function useOpenGames(userId: string | undefined, gender: "boy" | "girl" 
       }
       refetchTimerRef.current = window.setTimeout(() => {
         refetchTimerRef.current = null;
-        void refetch();
+        recovery.refresh();
       }, OPEN_GAMES_REFETCH_MS);
     };
 
-    void refetch();
+    const recovery = createRealtimeRefresh("open-games", refetch);
 
     const handleRealtime = (payload: any) => {
       if (cancelled) return;
@@ -168,7 +170,7 @@ export function useOpenGames(userId: string | undefined, gender: "boy" | "girl" 
       }
     };
 
-    const channel = supabase
+    recovery.subscribe(() => supabase
       .channel(`open-games:${userId}`)
       .on(
         "postgres_changes",
@@ -180,7 +182,7 @@ export function useOpenGames(userId: string | undefined, gender: "boy" | "girl" 
         },
         handleRealtime,
       )
-      .subscribe();
+    );
 
     const presenceTimer = window.setInterval(
       () =>
@@ -193,10 +195,10 @@ export function useOpenGames(userId: string | undefined, gender: "boy" | "girl" 
     return () => {
       window.clearInterval(presenceTimer);
       cancelled = true;
+      recovery.dispose();
       if (refetchTimerRef.current !== null) {
         window.clearTimeout(refetchTimerRef.current);
       }
-      void supabase.removeChannel(channel).catch(() => {});
     };
   }, [userId, gender, attempt]);
 

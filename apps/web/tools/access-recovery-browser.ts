@@ -33,13 +33,17 @@ try {
   );
   writeFileSync(
     join(temp, "supabase.ts"),
-    "export const supabase={auth:{signOut:async()=>{window.accessFixture.signouts++;window.accessFixture.user=null;window.renderAccess();}}};",
+    `const listeners=new Set();
+window.invalidateAccess=()=>{for(const notify of listeners)notify();};
+export const supabase={realtime:{onHeartbeat(){}},channel(){let invalidate;
+return {on(_kind,_event,callback){invalidate=callback;return this;},subscribe(status){listeners.add(invalidate);queueMicrotask(()=>status("SUBSCRIBED"));return this;},close(){listeners.delete(invalidate);}};
+},removeChannel:async channel=>channel.close(),auth:{signOut:async()=>{window.accessFixture.signouts++;window.accessFixture.user=null;window.renderAccess();}}};`,
   );
   writeFileSync(
     join(temp, "access.ts"),
-    `export {accessAfterCheck} from '${join(repo, "apps/web/src/lib/recessAccess.ts")}';
+    `export {accessAfterCheck,temporaryAccessFailure} from '${join(repo, "apps/web/src/lib/recessAccess.ts")}';
 export const RECESS_RECHECK_MS=100;
-export async function getPlaygroundAccessForUser(id){const f=window.accessFixture;f.checks++;if(f.hold)return new Promise(resolve=>f.waiting.push({id,resolve}));return structuredClone(f.next);}`,
+export async function getPlaygroundAccessSnapshot(id){const f=window.accessFixture;f.checks++;const result=f.hold?await new Promise(resolve=>f.waiting.push({id,resolve})):structuredClone(f.next);return {result,legacy:false};}`,
   );
   writeFileSync(
     join(temp, "entry.tsx"),
@@ -116,6 +120,7 @@ const root=createRoot(document.querySelector('#root'));window.renderAccess=()=>r
   browser = await launchSoftwareBrowser();
   const page = await browser.newPage();
   page.setDefaultTimeout(10000);
+  page.on("pageerror", (error) => console.error(error.message));
   await page.goto(`http://127.0.0.1:${address.port}`);
   await page
     .getByRole("button", { name: "בדיקה חוזרת", exact: true })
@@ -143,12 +148,9 @@ const root=createRoot(document.querySelector('#root'));window.renderAccess=()=>r
     const f = (window as any).accessFixture;
     f.next = { allowed: false, reason: "schedule_error", message: "temporary" };
     f.before = f.checks;
+    (window as any).invalidateAccess();
   });
-  await page.waitForFunction(
-    () =>
-      (window as any).accessFixture.checks >
-      (window as any).accessFixture.before + 1,
-  );
+  await page.waitForFunction(() => (window as any).accessFixture.checks > (window as any).accessFixture.before);
   assert.equal(await page.locator("[data-game]").count(), 1);
   assert.equal(
     await page.evaluate(() => (window as any).accessFixture.mounts),
@@ -158,6 +160,15 @@ const root=createRoot(document.querySelector('#root'));window.renderAccess=()=>r
   await page.waitForFunction(() => document.fullscreenElement?.tagName === "IFRAME");
   await page.clock.install();
   await page.clock.pauseAt(new Date(Date.now() + 1000));
+  await page.evaluate(() => {
+    const win = window as any;
+    win.accessFixture.next = { allowed: true, role: "kid", expiresAt: Date.now() + 700000 };
+    win.invalidateAccess();
+  });
+  await page.clock.runFor(100);
+  const healthyReads = await page.evaluate(() => (window as any).accessFixture.checks);
+  await page.clock.fastForward(300000);
+  assert.equal(await page.evaluate(() => (window as any).accessFixture.checks), healthyReads);
   await page.evaluate(() => {
     (window as any).accessFixture.next = {
       allowed: true,
@@ -187,6 +198,12 @@ const root=createRoot(document.querySelector('#root'));window.renderAccess=()=>r
   await page.locator("[data-game]").waitFor();
   await page.clock.runFor(100);
   assert.equal(await warning.count(), 0);
+  await page.evaluate(() => {
+    (window as any).accessFixture.next = {
+      allowed: false, role: "kid", reason: "outside_recess",
+      opensAt: Date.now() + 60100, message: "closed",
+    };
+  });
   await page.clock.fastForward(60000);
   await page
     .getByRole("heading", { name: "זמן לחזור לכיתה" })
@@ -250,6 +267,7 @@ const root=createRoot(document.querySelector('#root'));window.renderAccess=()=>r
     JSON.stringify({
       result: "PASS",
       initialOutageRetry: true,
+      zeroHealthyReadsOverFiveMinutes: true,
       backgroundOutagePreservesGame: true,
       localRecessCutoff: true,
       oneMinuteRecessWarning: true,

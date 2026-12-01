@@ -1,0 +1,160 @@
+import type { RealtimeChannel } from "@supabase/supabase-js";
+import { supabase } from "@/lib/supabase";
+import { reportTelemetry } from "@/utils/telemetry";
+
+const heartbeatFailures = new Set<() => void>();
+
+export function legacyPolling(scope: string): boolean {
+  const scopes = (import.meta.env.VITE_POLLING_ROLLBACK as string | undefined)?.split(",").map((value) => value.trim()) ?? [];
+  return scopes.includes("all") || scopes.includes(scope);
+}
+
+/** Serialize and coalesce snapshot reads. The timer exists only during recovery. */
+export function createRealtimeRefresh(
+  feature: string,
+  read: (catchUp: boolean) => Promise<boolean | void>,
+  interval = 15_000,
+  onState?: (state: "live" | "degraded") => void,
+  watchHeartbeat = true,
+) {
+  let stopped = false;
+  let joined = false;
+  let recovering = false;
+  let failures = 0;
+  let generation = 0;
+  let pending = false;
+  let obsolete = false;
+  let catchUp = false;
+  let running = false;
+  let timer: number | undefined;
+  const channels = new Set<() => void>();
+
+  const visible = () => !document.hidden && navigator.onLine;
+  const clear = () => window.clearTimeout(timer);
+
+  function refresh() {
+    if (stopped || !visible()) return;
+    clear();
+    if (running) {
+      obsolete = true;
+      return;
+    }
+    if (pending) return;
+    pending = true;
+    queueMicrotask(() => {
+      pending = false;
+      if (stopped || !visible()) return;
+      running = true;
+      const started = generation;
+      const fullSnapshot = catchUp;
+      catchUp = false;
+      void Promise.resolve().then(() => read(fullSnapshot)).then((ok) => finish(ok !== false), () => finish(false));
+
+      function finish(success: boolean) {
+        running = false;
+        if (stopped) return;
+        if (started === generation && !obsolete) {
+          failures = success ? 0 : failures + 1;
+          if (joined && success) {
+            if (recovering) reportTelemetry({ level: "info", message: "Realtime snapshot recovered", context: { feature } });
+            recovering = false;
+            onState?.("live");
+          } else if (joined && !success) {
+            // A failed catch-up also needs recovery, even when the socket is healthy.
+            recovering = true;
+            onState?.("degraded");
+          }
+        }
+        if (obsolete) {
+          obsolete = false;
+          refresh();
+        } else if (recovering && visible()) {
+          const delay = Math.min(60_000, interval * 2 ** Math.min(failures, 4));
+          timer = window.setTimeout(snapshot, Math.min(60_000, delay + Math.random() * 500));
+        }
+      }
+    });
+  }
+
+  function snapshot() {
+    catchUp = true;
+    refresh();
+  }
+
+  function disconnected() {
+    if (stopped || (!joined && recovering)) return;
+    joined = false;
+    generation++;
+    recovering = true;
+    onState?.("degraded");
+    reportTelemetry({ level: "warn", message: "Realtime snapshot recovery started", context: { feature } });
+    snapshot();
+  }
+
+  function status(value: string) {
+    if (stopped) return;
+    if (value === "SUBSCRIBED") {
+      joined = true;
+      generation++;
+      snapshot();
+    } else if (["CHANNEL_ERROR", "TIMED_OUT", "CLOSED"].includes(value)) {
+      disconnected();
+    }
+  }
+
+  function subscribe(create: () => RealtimeChannel, onStatus = status) {
+    let channel: RealtimeChannel | undefined;
+    let retry: number | undefined;
+    const join = () => {
+      window.clearTimeout(retry);
+      retry = undefined;
+      if (stopped || channel || !visible()) return;
+      const opened = create();
+      channel = opened;
+      opened.subscribe((value) => {
+        if (stopped || channel !== opened) return;
+        if (value === "CLOSED") {
+          // Phoenix removes a closed channel. A new channel instance is required.
+          channel = undefined;
+          retry = window.setTimeout(join, 2000 + Math.random() * 500);
+        }
+        onStatus(value);
+      });
+    };
+    window.addEventListener("online", join);
+    document.addEventListener("visibilitychange", join);
+    channels.add(() => {
+      window.clearTimeout(retry);
+      window.removeEventListener("online", join);
+      document.removeEventListener("visibilitychange", join);
+      if (channel) void supabase.removeChannel(channel).catch(() => {});
+    });
+    join();
+  }
+
+  if (watchHeartbeat) heartbeatFailures.add(disconnected);
+  window.addEventListener("online", snapshot);
+  window.addEventListener("offline", clear);
+  document.addEventListener("visibilitychange", snapshot);
+  return {
+    refresh,
+    snapshot,
+    status,
+    subscribe,
+    dispose() {
+      stopped = true;
+      clear();
+      heartbeatFailures.delete(disconnected);
+      for (const close of channels) close();
+      channels.clear();
+      window.removeEventListener("online", snapshot);
+      window.removeEventListener("offline", clear);
+      document.removeEventListener("visibilitychange", snapshot);
+    },
+  };
+}
+
+supabase.realtime?.onHeartbeat((status) => {
+  if (status === "timeout" || status === "disconnected" || status === "error")
+    for (const failure of heartbeatFailures) failure();
+});

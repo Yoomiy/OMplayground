@@ -25,7 +25,7 @@ function getRoomServiceClient(): RoomServiceClient | null {
   if (!host || !apiKey || !apiSecret) return null;
 
   const httpHost = host.replace(/^ws:/, "http:").replace(/^wss:/, "https:");
-  return new RoomServiceClient(httpHost, apiKey, apiSecret);
+  return new RoomServiceClient(httpHost, apiKey, apiSecret, { requestTimeout: 5 });
 }
 
 function classroomLiveKitRoom(roomCode: string): string {
@@ -102,13 +102,22 @@ async function classroomWhiteboardAllowed(
   return typeof data?.allowed === "boolean" ? data.allowed : baseline;
 }
 
-export async function deleteLiveKitRoom(roomCode: string): Promise<boolean> {
+function liveKitRoomMissing(error: unknown): boolean {
+  return !!error && typeof error === "object" && "code" in error && error.code === "not_found";
+}
+
+export async function deleteLiveKitRoom(roomCode: string, retryable = false): Promise<boolean> {
   try {
     const roomService = getRoomServiceClient();
-    if (!roomService) return false;
+    if (!roomService) {
+      if (retryable) throw new Error("LiveKit room service unavailable");
+      return false;
+    }
     await roomService.deleteRoom(classroomLiveKitRoom(roomCode));
     return true;
   } catch (err: unknown) {
+    if (retryable && liveKitRoomMissing(err)) return true;
+    if (retryable) throw err;
     logger.warn({
       protocol: "webrtc",
       err: logError(err),
@@ -127,10 +136,14 @@ export async function deleteLiveKitRoom(roomCode: string): Promise<boolean> {
  */
 export async function evictClassroomParticipants(
   roomCode: string,
+  retryable = false,
 ): Promise<number> {
   try {
     const roomService = getRoomServiceClient();
-    if (!roomService) return 0;
+    if (!roomService) {
+      if (retryable) throw new Error("LiveKit room service unavailable");
+      return 0;
+    }
 
     const roomName = classroomLiveKitRoom(roomCode);
     const participants = await roomService.listParticipants(roomName);
@@ -149,6 +162,7 @@ export async function evictClassroomParticipants(
     ).length;
     const failedCount = results.length - evictedCount;
     if (failedCount > 0) {
+      if (retryable) throw new Error("LiveKit participant eviction incomplete");
       logger.warn({
         protocol: "webrtc",
         message: "Some classroom participants could not be evicted",
@@ -162,6 +176,8 @@ export async function evictClassroomParticipants(
     }
     return evictedCount;
   } catch (err: unknown) {
+    if (retryable && liveKitRoomMissing(err)) return 0;
+    if (retryable) throw err;
     logger.warn({
       protocol: "webrtc",
       err: logError(err),

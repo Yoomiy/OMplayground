@@ -1,3 +1,4 @@
+import { SESSION_PROJECTION_PROTOCOL } from "../shared/protocol.ts";
 import { withDeadline } from '../shared/request-deadline.ts';
 import { failureDetails } from './failure.ts';
 import type { StaffResult } from '../shared/staff.ts';
@@ -284,29 +285,30 @@ export async function createGateway(options: GatewayOptions) {
     )
       void retireRoom(room);
   };
+  function notifyRoom(roomId: string, message: ServerMessage) {
+    const room = rooms.get(roomId);
+    if (draining || !room || room.closing || room.retiring) return;
+    const payload = JSON.stringify(message);
+    for (const id of room.connections) {
+      const entry = connections.get(id);
+      if (!entry?.authorization?.valid() || entry.socket.readyState !== WebSocket.OPEN) continue;
+      if (message.type === 'session_projection' && entry.socket.protocol !== SESSION_PROJECTION_PROTOCOL) continue;
+      if (entry.socket.bufferedAmount > 1024 * 1024) {
+        entry.socket.terminate();
+        continue;
+      }
+      try {
+        entry.socket.send(payload, (error) => {
+          if (error) entry.socket.terminate();
+        });
+      } catch {
+        entry.socket.terminate();
+      }
+    }
+  }
   const apiContext: GatewayApiContext = Object.freeze({
     chatChanged(roomId: string) {
-      const room = rooms.get(roomId);
-      if (draining || !room || room.closing || room.retiring) return;
-      const payload = JSON.stringify({ type: 'chat_changed' } satisfies ServerMessage);
-      for (const id of room.connections) {
-        const entry = connections.get(id);
-        if (
-          !entry?.authorization?.valid() ||
-          entry.socket.readyState !== WebSocket.OPEN ||
-          entry.socket.bufferedAmount > 1024 * 1024
-        )
-          continue;
-        // Only an invalidation crosses the socket. Reads still apply school policy.
-        // Delivery is best effort after commit; polling repairs missed notifications.
-        try {
-          entry.socket.send(payload, (error) => {
-            if (error) entry.socket.terminate();
-          });
-        } catch {
-          entry.socket.terminate();
-        }
-      }
+      notifyRoom(roomId, { type: 'chat_changed' });
     },
     actor(roomId: string, actorId: string) {
       const room = rooms.get(roomId);
@@ -623,7 +625,15 @@ export async function createGateway(options: GatewayOptions) {
       projection:
         options.sessions && durability
           ? new SessionOutbox(
-              (sequence, view) => options.sessions!.project(durability.ownership, sequence, view),
+              async (sequence, view) => {
+                const projection = options.sessions!;
+                const result = projection.projectSnapshot
+                  ? await projection.projectSnapshot(durability.ownership, sequence, view)
+                  : await projection.project(durability.ownership, sequence, view);
+                if (typeof result === 'boolean') return result;
+                notifyRoom(id, { type: 'session_projection', projection: result });
+                return true;
+              },
               () => event('VOXEL_SESSION_PROJECTION_FAILED', roomContext(handle)),
             )
           : null,

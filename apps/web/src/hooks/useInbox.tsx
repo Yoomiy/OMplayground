@@ -1,3 +1,4 @@
+import { createRealtimeRefresh, legacyPolling } from "@/lib/realtimeRefresh";
 import {
   createContext,
   useCallback,
@@ -18,7 +19,6 @@ import {
   type Participant,
   type Thread,
 } from "@/lib/directMessages";
-import { reportTelemetry } from "@/utils/telemetry";
 import { FeatureRetryGate } from "@/lib/featureRecovery";
 export type PrivateMessageRow = Message;
 export type InboxThread = Thread;
@@ -64,7 +64,13 @@ function useInboxState(userId?: string) {
     const slot = older ? "older" : "latest";
     const version = historyVersion.current;
     const pending = historyRequests.current[slot];
-    if (pending?.id === id && pending.version === version) return pending.promise;
+    if (pending?.id === id && pending.version === version) {
+      if (older) return pending.promise;
+      await pending.promise;
+      if (!alive.current || activeRef.current !== id || historyVersion.current !== version) return;
+      const trailing = historyRequests.current.latest;
+      if (trailing?.id === id && trailing.version === version) return trailing.promise;
+    }
     if (!historyRetryGate.current.allows(manual)) return;
     const request: HistoryRequest = { id, version, controller: new AbortController(), promise: Promise.resolve() };
     historyRequests.current[slot] = request;
@@ -129,7 +135,7 @@ function useInboxState(userId?: string) {
     return request.promise;
   }, []);
   const refetch = useCallback(
-    async (older = false, manual = false) => {
+    async (older = false, manual = false, includeHistory = true) => {
       if (!userId || !retryGate.current.allows(manual)) return;
       const version = ++threadVersion.current;
       setLoading(true);
@@ -138,6 +144,7 @@ function useInboxState(userId?: string) {
         const data = await dmRpc<{ threads: Thread[]; unread_total: number }>(
           "list_private_threads",
           cursorArgs(cursor),
+          AbortSignal.timeout(10_000),
         );
         if (!alive.current || version !== threadVersion.current) return;
         retryGate.current.success();
@@ -162,7 +169,8 @@ function useInboxState(userId?: string) {
         if (older || threadRows.current.length <= 30) setHasThreads(data.threads.length > 30);
         setUnread(data.unread_total);
         setError("");
-        if (!older) void loadHistory(false, manual);
+        if (!older && includeHistory) await loadHistory(false, manual);
+        return true;
       } catch (e) {
         if (alive.current && version === threadVersion.current) {
           retryGate.current.fail(e);
@@ -177,107 +185,35 @@ function useInboxState(userId?: string) {
   useEffect(() => {
     alive.current = true;
     if (!userId) return;
-    let disposed = false,
-      epoch = 0,
-      failedAt = 0,
-      lastRetry = 0;
-    void refetch();
-    const subscribe = () => {
-      const current = ++epoch;
-      return supabase
-        .channel(`inbox:${userId}`)
-        .on(
-          "postgres_changes",
-          {
-            event: "*",
-            schema: "public",
-            table: "private_messages",
-            filter: `to_kid_id=eq.${userId}`,
-          },
-          () => void refetch(),
-        )
-        .on(
-          "postgres_changes",
-          {
-            event: "*",
-            schema: "public",
-            table: "private_messages",
-            filter: `from_kid_id=eq.${userId}`,
-          },
-          () => void refetch(),
-        )
-        .subscribe((status, err) => {
-          if (disposed || current !== epoch) return;
-          if (status === "SUBSCRIBED") {
-            if (failedAt)
-              reportTelemetry({
-                level: "info",
-                message: "Inbox realtime recovered",
-                context: { appArea: "inbox" },
-              });
-            failedAt = 0;
-            setConnection("live");
-            void refetch();
-          } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
-            if (!failedAt)
-              reportTelemetry({
-                level: "warn",
-                message: "Inbox realtime channel failed",
-                context: {
-                  appArea: "inbox",
-                  status,
-                  errorName: err?.name,
-                  errorMessage: err?.message
-                    ?.replace(
-                      /Bearer\s+\S+|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g,
-                      "[redacted]",
-                    )
-                    .replace(/(apikey|access_token|token)=[^&\s]+/gi, "$1=[redacted]")
-                    .slice(0, 300),
-                },
-              });
-            failedAt ||= Date.now();
-            setConnection("degraded");
-          }
-        });
+    let includeHistory = false;
+    const recovery = createRealtimeRefresh("inbox", async (catchUp) => {
+      const history = catchUp || includeHistory;
+      includeHistory = false;
+      return (await refetch(false, false, history)) === true;
+    }, 15_000, setConnection);
+    const onMessage = (payload: { new: unknown }) => {
+      const message = payload.new as Partial<Message>;
+      const partnerId = message.from_kid_id === userId ? message.to_kid_id : message.from_kid_id;
+      includeHistory ||= !partnerId || partnerId === activeRef.current;
+      recovery.refresh();
     };
-    let channel = subscribe();
-    const refresh = () => {
-      if (!document.hidden) void refetch();
-    };
-    const timer = setInterval(() => {
-      if (document.hidden) return;
-      // Polling also discovers changes missed during apparently healthy subscriptions.
-      refresh();
-      if (failedAt && Date.now() - Math.max(failedAt, lastRetry) > 60_000) {
-        lastRetry = Date.now();
-        ++epoch;
-        void supabase
-          .removeChannel(channel)
-          .then(() => {
-            if (!disposed) channel = subscribe();
-          })
-          .catch(() => {
-            if (!disposed) setConnection("degraded");
-          });
-      }
-    }, 15_000);
-    window.addEventListener("focus", refresh);
-    window.addEventListener("online", refresh);
-    document.addEventListener("visibilitychange", refresh);
+    recovery.subscribe(() => supabase.channel(`inbox:${userId}`)
+      .on("postgres_changes", {
+        event: "*", schema: "public", table: "private_messages", filter: `to_kid_id=eq.${userId}`,
+      }, onMessage)
+      .on("postgres_changes", {
+        event: "*", schema: "public", table: "private_messages", filter: `from_kid_id=eq.${userId}`,
+      }, onMessage)
+    );
+    const timer = legacyPolling("home") ? window.setInterval(recovery.snapshot, 15_000) : undefined;
     return () => {
       alive.current = false;
-      disposed = true;
-      ++epoch;
       ++threadVersion.current;
       ++historyVersion.current;
       for (const request of Object.values(historyRequests.current)) request?.controller.abort();
       historyRequests.current = {};
-      clearInterval(timer);
-      window.removeEventListener("focus", refresh);
-      window.removeEventListener("online", refresh);
-      document.removeEventListener("visibilitychange", refresh);
-      void supabase.removeChannel(channel).catch(() => {});
+      window.clearInterval(timer);
+      recovery.dispose();
     };
   }, [userId, refetch]);
   const select = useCallback(

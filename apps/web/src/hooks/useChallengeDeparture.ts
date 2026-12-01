@@ -1,3 +1,4 @@
+import { createRealtimeRefresh, legacyPolling } from "@/lib/realtimeRefresh";
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "./useAuth";
@@ -20,6 +21,8 @@ export function useChallengeDeparture() {
     if (!user || !sessionId) return;
     let disposed = false,
       leaving = false;
+    let legacyTimer: number | undefined;
+    const rollback = legacyPolling("challenges");
     const gate = new FeatureRetryGate();
     const leave = (actor: unknown, closedRoom: boolean) => {
       if (disposed || leaving || (actor !== user.id && !closedRoom)) return;
@@ -30,27 +33,39 @@ export function useChallengeDeparture() {
       navigate("/home", { replace: true });
     };
     const refresh = async () => {
-      if (disposed || !gate.allows()) return;
+      if (disposed || !gate.allows()) return false;
       try {
-        const { data, error } = await supabase.rpc("challenge_departure", {
-          p_session_id: sessionId,
-        });
-        if (error)
-          throw new FeatureRequestError("Challenge status unavailable", backendUnavailable(error));
-        if (disposed) return;
+        const args = { p_session_id: sessionId };
+        const snapshot = rollback ? null : await supabase.rpc("playground_challenge_departure", args);
+        if (disposed) return false;
+        const legacy = !snapshot || (snapshot.error && backendUnavailable(snapshot.error));
+        if (legacy && legacyTimer === undefined) legacyTimer = window.setInterval(recovery.snapshot, 5000);
+        if (!legacy && legacyTimer !== undefined) {
+          window.clearInterval(legacyTimer);
+          legacyTimer = undefined;
+        }
+        const { data, error } = legacy
+          ? await supabase.rpc("challenge_departure", args)
+          : { data: snapshot.data?.withdrawal, error: snapshot.error };
+        if (disposed) return false;
+        if (error) throw new FeatureRequestError("Challenge status unavailable", backendUnavailable(error));
         gate.success();
-        if (isRecord(data) && typeof data.closed_room === "boolean")
-          leave(data.actor, data.closed_room);
+        if (!legacy && snapshot.data?.participant === false) {
+          recovery.dispose();
+        }
+        if (isRecord(data) && typeof data.closed_room === "boolean") leave(data.actor, data.closed_room);
+        return true;
       } catch (error) {
         if (!disposed) gate.fail(error);
+        return false;
       }
     };
     const changed = (event: Event) => {
       const detail = (event as CustomEvent).detail;
       if (detail?.sessionId === sessionId) leave(detail.actor, detail.closedRoom === true);
     };
-    void refresh();
-    const channel = supabase
+    const recovery = createRealtimeRefresh("challenge-departure", refresh, 5000);
+    recovery.subscribe(() => supabase
       .channel(`challenge-departure:${user.id}:${sessionId}`)
       .on(
         "postgres_changes",
@@ -64,22 +79,16 @@ export function useChallengeDeparture() {
           const row = payload.new;
           if (isRecord(row) && row.session_id === sessionId && row.withdrawn_at)
             leave(row.withdrawn_by, row.withdrawn_phase === "waiting");
-          else void refresh();
+          else recovery.refresh();
         },
       )
-      .subscribe((status) => {
-        if (status === "SUBSCRIBED") void refresh();
-      });
-    const timer = window.setInterval(() => void refresh(), 5000);
-    const onFocus = () => void refresh();
+    );
     window.addEventListener("challenge-withdrawn", changed);
-    window.addEventListener("focus", onFocus);
     return () => {
       disposed = true;
-      clearInterval(timer);
+      recovery.dispose();
+      window.clearInterval(legacyTimer);
       window.removeEventListener("challenge-withdrawn", changed);
-      window.removeEventListener("focus", onFocus);
-      void supabase.removeChannel(channel).catch(() => {});
     };
   }, [sessionId, user?.id, navigate]);
   useEffect(() => {

@@ -1,3 +1,4 @@
+import { legacyPolling } from "@/lib/realtimeRefresh";
 import { useEffect, useRef, useState } from "react";
 import type { VoxelApi } from "./session-api";
 
@@ -18,6 +19,7 @@ export function VoxelRoomControls({
     [link, setLink] = useState("");
   const scope = useRef<AbortController>();
   const pending = useRef(false);
+  const refreshSettings = useRef<() => Promise<void>>();
   const revision = useRef(0);
   useEffect(() => {
     const abort = new AbortController();
@@ -46,11 +48,14 @@ export function VoxelRoomControls({
         loading = false;
       }
     };
-    void refresh();
-    const timer = setInterval(() => void refresh(), 10000);
+    refreshSettings.current = refresh;
+    const rollback = legacyPolling("voxel");
+    if (rollback) void refresh();
+    const timer = rollback ? window.setInterval(refresh, 10000) : undefined;
     return () => {
       abort.abort();
-      clearInterval(timer);
+      window.clearInterval(timer);
+      refreshSettings.current = undefined;
     };
   }, [api]);
   const toggle = async () => {
@@ -103,7 +108,9 @@ export function VoxelRoomControls({
       dir="rtl"
     >
       <p>
-        {!settings ? "טוען פרטיות…" : settings.isOpen ? "חדר פתוח" : "חדר פרטי"}
+        {settings
+          ? settings.isOpen ? "חדר פתוח" : "חדר פרטי"
+          : <button type="button" onClick={() => void refreshSettings.current?.()}>טען הגדרות חדר</button>}
       </p>
       <nav>
         <button

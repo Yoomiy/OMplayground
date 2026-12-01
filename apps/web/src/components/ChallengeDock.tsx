@@ -1,3 +1,4 @@
+import { createRealtimeRefresh, legacyPolling } from "@/lib/realtimeRefresh";
 import { useGameNavigation } from "@/hooks/useGameNavigation";
 import { challengeEntryDecision } from "@/lib/gameNavigation";
 import {
@@ -289,18 +290,34 @@ export function ChallengeDock() {
       });
     };
     let fetching = false;
+    let deadline: number | undefined;
+    let legacyTimer: number | undefined;
+    const rollback = legacyPolling("challenges");
     let refreshRequest: AbortController | null = null;
     const retryGate = new FeatureRetryGate();
     const refresh = async (manual = false) => {
-      if (fetching || document.hidden || !retryGate.allows(manual)) return;
+      if (fetching || document.hidden || !retryGate.allows(manual)) return false;
       fetching = true;
       const request = new AbortController();
       refreshRequest = request;
       let requestCode: string | undefined;
       const version = mutationVersion.current;
       try {
-        const { data, error } = await supabase.rpc("list_game_challenges")
-          .abortSignal(AbortSignal.any([request.signal, AbortSignal.timeout(10000)]));
+        const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10000)]);
+        const snapshot = !rollback
+          ? await supabase.rpc("playground_invitation_snapshot").abortSignal(signal)
+          : null;
+        if (generation.current !== epoch || mutationVersion.current !== version) return false;
+        const legacy = !snapshot || (snapshot.error && backendUnavailable(snapshot.error));
+        if (!legacy && legacyTimer !== undefined) {
+          window.clearInterval(legacyTimer);
+          legacyTimer = undefined;
+        }
+        if (legacy && legacyTimer === undefined)
+          legacyTimer = window.setInterval(() => void refresh(), 5000);
+        const { data, error } = legacy
+          ? await supabase.rpc("list_game_challenges").abortSignal(signal)
+          : { data: snapshot.data?.invitations, error: snapshot.error };
         if (generation.current !== epoch || mutationVersion.current !== version) return;
         if (error) {
           requestCode = error.code;
@@ -310,6 +327,10 @@ export function ChallengeDock() {
           );
         }
         const next = parseInvitations(data);
+        window.clearTimeout(deadline);
+        const refreshAt = Date.parse(snapshot?.data?.refreshAt ?? "");
+        if (Number.isFinite(refreshAt))
+          deadline = window.setTimeout(recovery.snapshot, Math.max(0, refreshAt - Date.now()) + 50);
         retryGate.success();
         const priorRows = rowsRef.current;
         for (const row of next)
@@ -363,6 +384,7 @@ export function ChallengeDock() {
           const { refresh: _, ...rest } = previous;
           return rest;
         });
+        return true;
       } catch (error) {
         if (generation.current !== epoch) return;
         reportCaughtError("Game challenge refresh failed", error, {
@@ -376,15 +398,17 @@ export function ChallengeDock() {
               ? error.message
               : "לא ניתן לרענן הזמנות כרגע. אפשר לנסות שוב",
         }));
+        return false;
       } finally {
         fetching = false;
         if (refreshRequest === request) refreshRequest = null;
-        if (generation.current === epoch && mutationVersion.current !== version) void refresh();
+        if (generation.current === epoch && mutationVersion.current !== version) recovery.refresh();
       }
     };
-    void refresh();
-    const channel = supabase
-      .channel(`invitations:${user.id}`)
+    const recovery = createRealtimeRefresh("invitations", async () => (await refresh()) === true, 5000);
+    recovery.subscribe(() => supabase
+      .channel(rollback ? `invitations:${user.id}` : `playground-invitations:${user.id}`, { config: { private: !rollback } })
+      .on("broadcast", { event: "invalidate" }, recovery.refresh)
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "game_challenges" },
@@ -392,28 +416,23 @@ export function ChallengeDock() {
           const row = payload.new as Partial<Invitation>;
           const prior = rowsRef.current.find((item) => item.id === row.id);
           if (prior) notify({ ...prior, ...row }, prior);
-          void refresh();
+          recovery.refresh();
         },
       )
-      .subscribe();
-    const timer = window.setInterval(() => void refresh(), 5000);
-    const onRefresh = () => void refresh();
+    );
+    recovery.refresh();
+    const onRefresh = recovery.refresh;
     const onRetry = () => void refresh(true);
     window.addEventListener("challenges-retry", onRetry);
     window.addEventListener("challenges-changed", onRefresh);
-    window.addEventListener("focus", onRefresh);
-    window.addEventListener("online", onRefresh);
-    document.addEventListener("visibilitychange", onRefresh);
     return () => {
       ++generation.current;
       refreshRequest?.abort();
-      clearInterval(timer);
+      recovery.dispose();
+      window.clearTimeout(deadline);
+      window.clearInterval(legacyTimer);
       window.removeEventListener("challenges-changed", onRefresh);
-      window.removeEventListener("focus", onRefresh);
-      window.removeEventListener("online", onRefresh);
-      document.removeEventListener("visibilitychange", onRefresh);
       window.removeEventListener("challenges-retry", onRetry);
-      void supabase.removeChannel(channel).catch(() => {});
     };
   }, [user?.id, enter, showToast]);
   async function remove(ids: string[]) {

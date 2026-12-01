@@ -1,3 +1,4 @@
+import { legacyPolling } from "@/lib/realtimeRefresh";
 import { useEffect, useRef, useState } from "react";
 import { VoxelApiError, admissionMessage } from "./session-api";
 import type { VoxelApi, ChatPage } from "./session-api";
@@ -85,6 +86,8 @@ export function VoxelChat({
     const abort = new AbortController();
     let running = false,
       dirty = false;
+    let failureTimer: number | undefined;
+    let failures = 0;
     const requestedCursor = open ? cursor : null;
     if (loadedCursor.current !== requestedCursor) setPage(null);
     setReadError(false);
@@ -97,6 +100,7 @@ export function VoxelChat({
         document.visibilityState !== "visible"
       )
         return;
+      window.clearTimeout(failureTimer);
       running = true;
       dirty = false;
       setLoading(true);
@@ -107,6 +111,7 @@ export function VoxelChat({
       try {
         const value = await api.chatHistory(open ? cursor : null, abort.signal);
         if (!abort.signal.aborted) {
+          failures = 0;
           loadedCursor.current = requestedCursor;
           setPage(value);
           const received = new Set(value.messages.map((message) => message.id));
@@ -116,6 +121,8 @@ export function VoxelChat({
       } catch {
         if (!abort.signal.aborted) {
           setReadError(true);
+          if (navigator.onLine && !document.hidden)
+            failureTimer = window.setTimeout(reload, Math.min(60_000, 15_000 * 2 ** Math.min(failures++, 2)));
         }
       } finally {
         running = false;
@@ -130,12 +137,15 @@ export function VoxelChat({
     };
     void reload();
     const unsubscribe = subscribeChanges?.(() => void reload());
-    const timer = setInterval(() => void reload(), 10000),
+    const timer = legacyPolling("voxel") ? window.setInterval(() => void reload(), 10000) : undefined,
       visible = () => void reload();
     document.addEventListener("visibilitychange", visible);
+    window.addEventListener("online", visible);
     return () => {
       abort.abort();
-      clearInterval(timer);
+      window.clearInterval(timer);
+      window.clearTimeout(failureTimer);
+      window.removeEventListener("online", visible);
       unsubscribe?.();
       document.removeEventListener("visibilitychange", visible);
     };

@@ -34,6 +34,9 @@ export type VoxelSurfaceProps = {
     buildId: string | null,
     detail?: DiagnosticDetail,
   ) => void;
+  onSessionConnected?: () => void;
+  onSessionDisconnected?: () => void;
+  onSessionProjection?: (value: Record<string, unknown>) => void;
   onRuntime?: (runtime: VoxelRuntime) => void | (() => void);
 };
 /** React owns low-frequency HUD state. The runtime owns frames, input and all world resources. */
@@ -191,6 +194,8 @@ export function VoxelSurface(props: VoxelSurfaceProps) {
         renderScale: matchMedia("(pointer: coarse)").matches ? 0.75 : 1,
         renderHz: matchMedia("(pointer: coarse)").matches ? 30 : 60,
         autoEnter: true,
+        onSessionConnected: () => callbacks.current.onSessionConnected?.(),
+        onSessionProjection: (value) => callbacks.current.onSessionProjection?.(value),
         onChatChanged: () => {
           if (!abort.signal.aborted)
             for (const listener of chatListeners.current) listener();
@@ -233,6 +238,8 @@ export function VoxelSurface(props: VoxelSurfaceProps) {
         root.current,
       );
       unsubscribe = instance.subscribe((state) => {
+        if ((state.status === "connecting" || state.status === "error") && pending?.status !== state.status)
+          callbacks.current.onSessionDisconnected?.();
         pending = state;
         if (
           !delivered ||

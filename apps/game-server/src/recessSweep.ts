@@ -20,6 +20,10 @@ export interface RecessIoShape {
 export interface RecessEndSweepDeps {
   io: RecessIoShape;
   isKidAllowed: (grade: string, gender: "boy" | "girl") => Promise<boolean>;
+  invalidateAuth?: (userId: string) => void;
+  refreshProfiles?: (userIds: string[]) => Promise<ReadonlyMap<string, {
+    role: string; is_active: boolean; grade: string | null; gender: string;
+  }>>;
   rooms?: () => Room<unknown>[];
   logError?: (message: string, err: unknown) => void;
 }
@@ -39,12 +43,31 @@ export async function recessEndSweep(
   for (const room of (deps.rooms ?? listRooms)()) {
     if (room.drawingContext?.boardMode === "classroom") continue;
     const sockets = await deps.io.in(`session:${room.sessionId}`).fetchSockets();
-    for (const socket of sockets) {
-      const { role, grade, gender, userId } = socket.data;
-      if (role !== "kid" || !grade || (gender !== "boy" && gender !== "girl")) continue;
+    let profiles;
+    if (deps.refreshProfiles) {
+      const ids = [...new Set(sockets.flatMap(({ data }) =>
+        data.userId ? [data.userId] : []))];
       try {
-        if (await deps.isKidAllowed(grade, gender)) continue;
-        socket.emit("ROOM_EVENT", { sessionId: room.sessionId, kind: "RECESS_ENDED" });
+        profiles = await deps.refreshProfiles(ids);
+      } catch (error) {
+        deps.logError?.("game access sweep failed to refresh profiles", error);
+      }
+    }
+    for (const socket of sockets) {
+      const { role, userId } = socket.data;
+      const profile = userId ? profiles?.get(userId) : undefined;
+      if (profile && userId && (profile.role !== role || profile.grade !== socket.data.grade || profile.gender !== socket.data.gender)) deps.invalidateAuth?.(userId);
+      try {
+        if (profiles && userId && (!profile || !profile.is_active)) {
+          deps.invalidateAuth?.(userId);
+          socket.emit("ROOM_EVENT", { sessionId: room.sessionId, kind: "ACCESS_REVOKED" });
+        } else {
+          const grade = profile ? profile.grade : socket.data.grade;
+          const gender = profile ? profile.gender : socket.data.gender;
+          if ((profile?.role ?? role) !== "kid") continue;
+          if (grade && (gender === "boy" || gender === "girl") && await deps.isKidAllowed(grade, gender)) continue;
+          socket.emit("ROOM_EVENT", { sessionId: room.sessionId, kind: "RECESS_ENDED" });
+        }
         socket.disconnect(true);
         if (userId) evictedUserIds.push(userId);
       } catch (error) {

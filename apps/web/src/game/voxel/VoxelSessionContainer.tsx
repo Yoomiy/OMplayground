@@ -1,3 +1,5 @@
+import { createRealtimeRefresh, legacyPolling } from "@/lib/realtimeRefresh";
+import { readSessionProjection } from "./session-projection";
 import type { DiagnosticDetail } from "@playground/voxel-runtime";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -50,45 +52,41 @@ export function VoxelSessionContainer({ sessionId }: { sessionId: string }) {
     [metadataUnavailable, setMetadataUnavailable] = useState(false);
   const telemetry = useRef(new Map<string, number>()),
     scopeAbort = useRef<AbortController | null>(null);
+  const connection = useRef<ReturnType<typeof createRealtimeRefresh> | null>(null);
+  const projectionVersion = useRef(0);
   useEffect(() => {
     setSession(null);
     setMetadataUnavailable(false);
     if (!api) return;
     const abort = new AbortController();
     scopeAbort.current = abort;
-    let running = false,
-      ended = false;
-    const refresh = async () => {
-      if (running || ended || abort.signal.aborted) return;
-      running = true;
+    const recovery = createRealtimeRefresh("voxel-session", async () => {
+      const version = projectionVersion.current;
       try {
         const next = await api.session(abort.signal);
-        if (!abort.signal.aborted) {
+        if (!abort.signal.aborted && version === projectionVersion.current) {
           setSession(next);
-          ended = next.status === "completed";
           setMetadataUnavailable(false);
+          if (next.status === "completed") recovery.dispose();
         }
+        return true;
       } catch {
-        if (!abort.signal.aborted) {
-          setMetadataUnavailable(true);
-        }
-      } finally {
-        running = false;
+        if (!abort.signal.aborted && version === projectionVersion.current) setMetadataUnavailable(true);
+        return false;
       }
-    };
-    void refresh();
-    const timer = setInterval(() => void refresh(), 10000);
-    const visible = () => {
-      if (document.visibilityState === "visible") void refresh();
-    };
-    document.addEventListener("visibilitychange", visible);
+    }, 15_000, undefined, false);
+    connection.current = recovery;
+    recovery.snapshot();
+    const timer = legacyPolling("voxel") ? window.setInterval(recovery.snapshot, 10_000) : undefined;
     return () => {
       abort.abort();
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", visible);
+      recovery.dispose();
+      window.clearInterval(timer);
+      if (connection.current === recovery) connection.current = null;
       if (scopeAbort.current === abort) scopeAbort.current = null;
     };
   }, [api]);
+
   const diagnostic = useCallback(
     (
       operation: string,
@@ -141,6 +139,19 @@ export function VoxelSessionContainer({ sessionId }: { sessionId: string }) {
       <VoxelSurface
         api={api}
         session={session}
+        onSessionConnected={() => connection.current?.status("SUBSCRIBED")}
+        onSessionDisconnected={() => connection.current?.status("CLOSED")}
+        onSessionProjection={(value) => {
+          try {
+            const projection = readSessionProjection(value);
+            if (projection.id !== sessionId) return;
+            projectionVersion.current++;
+            setSession(projection);
+            setMetadataUnavailable(false);
+          } catch {
+            connection.current?.snapshot();
+          }
+        }}
         userId={user.id}
         isStaff={isAdmin || profile?.role === "teacher"}
         canChoosePlayer={!isAdmin && profile?.role === "teacher"}

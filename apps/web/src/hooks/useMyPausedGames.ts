@@ -1,3 +1,4 @@
+import { createRealtimeRefresh, legacyPolling } from "@/lib/realtimeRefresh";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { freshSessionPresence } from "@/lib/sessionPresence";
@@ -25,6 +26,7 @@ export interface MyPausedGameRow {
  */
 export function useMyPausedGames(userId: string | undefined, gender: "boy" | "girl" | undefined) {
   const [rows, setRows] = useState<MyPausedGameRow[]>([]);
+  const [now, setNow] = useState(Date.now);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const requestVersion = useRef(0);
@@ -56,24 +58,18 @@ export function useMyPausedGames(userId: string | undefined, gender: "boy" | "gi
           .contains("player_ids", [userId])
           .not("invitation_code", "like", "class-draw-%")
           .order("last_activity", { ascending: false })
-          .limit(20);
+          .limit(20)
+          .abortSignal(AbortSignal.timeout(8000));
         if (userIdRef.current !== userId || version !== requestVersion.current) return;
         if (error)
           throw new FeatureRequestError("Paused games unavailable", backendUnavailable(error));
         if (!Array.isArray(data) || !data.every((row) => Array.isArray(row?.connected_player_ids)))
           throw new Error("INVALID_PAUSED_GAMES");
-        setRows(
-          ((data ?? []) as unknown as MyPausedGameRow[])
-            .map((row) => freshSessionPresence(row))
-            .filter(
-              (row) =>
-                !isClassroomDrawingSession(row.invitation_code) &&
-                !row.game_challenges?.some((challenge) => challenge.withdrawn_by === userId) &&
-                !row.connected_player_ids.includes(userId),
-            ),
-        );
+        setRows(data as unknown as MyPausedGameRow[]);
+        setNow(Date.now());
         setError("");
         retryGate.current.success();
+        return true;
       } catch (error) {
         if (userIdRef.current !== userId || version !== requestVersion.current) return;
         retryGate.current.fail(error);
@@ -82,6 +78,7 @@ export function useMyPausedGames(userId: string | undefined, gender: "boy" | "gi
           appArea: "paused-games",
           operation: "list",
         });
+        return false;
       } finally {
         if (userIdRef.current === userId && version === requestVersion.current) setLoading(false);
       }
@@ -106,69 +103,56 @@ export function useMyPausedGames(userId: string | undefined, gender: "boy" | "gi
       setLoading(true);
     }
 
-    const isRejoinableSession = (row: any, currentUserId: string) =>
-      (row.status === "paused" || row.status === "playing") &&
-      Array.isArray(row.player_ids) &&
-      row.player_ids.includes(currentUserId) &&
-      !isClassroomDrawingSession(row.invitation_code) &&
-      !freshSessionPresence(row).connected_player_ids?.includes(currentUserId);
-
-    const handleRealtime = (payload: any) => {
-      const currentUserId = userIdRef.current;
-      if (!currentUserId) return;
-
-      if (payload.eventType === "INSERT") {
-        const newRow = payload.new;
-        if (isRejoinableSession(newRow, currentUserId)) {
-          void refetch();
-        }
-      } else if (payload.eventType === "DELETE") {
-        const deletedId = payload.old.id;
-        setRows((prev) => prev.filter((r) => r.id !== deletedId));
-      } else if (payload.eventType === "UPDATE") {
-        const newRow = payload.new;
-        const exists = rowsRef.current.some((r) => r.id === newRow.id);
-
-        if (exists) {
-          if (!isRejoinableSession(newRow, currentUserId)) {
-            setRows((prev) => prev.filter((r) => r.id !== newRow.id));
-          } else {
-            void refetch();
-          }
-        } else {
-          if (isRejoinableSession(newRow, currentUserId)) {
-            void refetch();
-          }
-        }
-      }
-    };
-
-    const channel = supabase
+    const recovery = createRealtimeRefresh("saved-games", async () => (await refetch()) === true);
+    recovery.subscribe(() => supabase
       .channel(`paused-games:${userId}`)
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "game_sessions",
-          filter: `gender=eq.${gender}`,
-        },
-        handleRealtime,
-      )
-      .subscribe((connectionStatus) => {
-        // Fetch after the subscription is active so an update cannot slip
-        // between the initial query and the Realtime listener.
-        if (connectionStatus === "SUBSCRIBED") void refetch();
-      });
+      .on("postgres_changes", {
+        event: "*", schema: "public", table: "game_sessions", filter: `gender=eq.${gender}`,
+      }, (payload) => {
+        const row = payload.new as Partial<MyPausedGameRow> & { player_ids?: string[] };
+        const previous = rowsRef.current.find((item) => item.id === (row.id ?? (payload.old as { id?: string }).id));
+        const relevant = row.player_ids?.includes(userId) &&
+          (row.status === "playing" || row.status === "paused") &&
+          !isClassroomDrawingSession(row.invitation_code ?? "");
+        if (!relevant && !previous) return;
+        if (payload.eventType === "UPDATE" && relevant && previous &&
+          previous.status === row.status && previous.host_name === row.host_name &&
+          previous.game_id === row.game_id && previous.last_activity === row.last_activity &&
+          previous.voxel_presence_expires_at === row.voxel_presence_expires_at &&
+          previous.invitation_code === row.invitation_code &&
+          JSON.stringify(previous.connected_player_ids) === JSON.stringify(row.connected_player_ids) &&
+          JSON.stringify(previous.connected_player_names) === JSON.stringify(row.connected_player_names)
+        ) return;
+        recovery.refresh();
+      })
+      .on("postgres_changes", {
+        event: "*", schema: "public", table: "game_challenges", filter: `from_kid_id=eq.${userId}`,
+      }, recovery.refresh)
+      .on("postgres_changes", {
+        event: "*", schema: "public", table: "game_challenges", filter: `to_kid_id=eq.${userId}`,
+      }, recovery.refresh)
+    );
 
-    void refetch();
-    const presenceTimer = window.setInterval(() => void refetch(), 5000);
+    const presenceTimer = legacyPolling("home") ? window.setInterval(recovery.refresh, 5000) : undefined;
     return () => {
+      recovery.dispose();
       ++requestVersion.current;
       window.clearInterval(presenceTimer);
-      void supabase.removeChannel(channel).catch(() => {});
     };
   }, [userId, gender, refetch]);
 
-  return { rows, loading, error, refetch: () => refetch(true) };
+  useEffect(() => {
+    const deadlines = rows
+      .map((row) => Date.parse(row.voxel_presence_expires_at ?? ""))
+      .filter((deadline) => deadline > now);
+    if (!deadlines.length) return;
+    const timer = window.setTimeout(() => setNow(Date.now()), Math.max(0, Math.min(...deadlines) - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [rows, now]);
+  const visibleRows = rows.map((row) => freshSessionPresence(row, now)).filter((row) =>
+    !isClassroomDrawingSession(row.invitation_code) &&
+    !row.game_challenges?.some((challenge) => challenge.withdrawn_by === userId) &&
+    !row.connected_player_ids.includes(userId ?? ""),
+  );
+  return { rows: visibleRows, loading, error, refetch: () => refetch(true) };
 }

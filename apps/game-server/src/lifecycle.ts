@@ -62,6 +62,32 @@ export async function persistGameStopped(
   if (error) throw error;
 }
 
+/** Commit the terminal state to an outbox before attempting the projection write. */
+export async function persistTerminalGame(
+  args: PersistGameEndedArgs & { stoppedBy?: string },
+): Promise<void> {
+  const { error } = await args.supabase.from("game_pending_completions").upsert({
+    session_id: args.sessionId,
+    game_state: args.gameState,
+    stopped_by: args.stoppedBy ?? null,
+    connected_player_ids: args.connectedPlayerIds ?? [],
+    connected_player_names: args.connectedPlayerNames ?? [],
+    ended_at: args.endedAt ?? new Date().toISOString(),
+  }, { onConflict: "session_id", ignoreDuplicates: true });
+  if (error?.code === "PGRST205" || error?.code === "42P01") {
+    if (args.stoppedBy) await persistGameStopped({ ...args, stoppedBy: args.stoppedBy });
+    else await persistGameEnded(args);
+    return;
+  }
+  if (error) throw error;
+  await flushTerminalGames(args.supabase, args.sessionId);
+}
+
+export async function flushTerminalGames(supabase: SupabaseClient, sessionId?: string): Promise<void> {
+  const { error } = await supabase.rpc("flush_game_completions", sessionId ? { p_session_id: sessionId } : {});
+  if (error && (sessionId || error.code !== "PGRST202")) throw error;
+}
+
 export interface PersistGameRematchArgs {
   supabase: SupabaseClient;
   sessionId: string;

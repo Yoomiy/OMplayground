@@ -201,6 +201,8 @@ export function createClassroomService(options: {
       await listenPromise;
       if (closing) throw new Error("Classroom listener closed during startup");
       if (options.background !== false) {
+        repeat("classroom-closure", 5000, jobs.retryClosure);
+        run("classroom-closure", jobs.retryClosure);
         repeat("attendance", 30_000, jobs.reconcile);
         repeat("cleanup", 6 * 3600_000, jobs.cleanup);
         repeat("readiness", 30_000, verifyBackends);

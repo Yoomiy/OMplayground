@@ -35,6 +35,32 @@ describe("recessEndSweep", () => {
     expect(allowedDisconnect).not.toHaveBeenCalled();
   });
 
+  it("uses refreshed account and class policy for players already connected", async () => {
+    const emit = jest.fn();
+    const disconnect = jest.fn();
+    const invalidateAuth = jest.fn();
+    const io: RecessIoShape = {
+      in: jest.fn().mockReturnValue({ fetchSockets: async () => [
+        { data: { role: "kid", grade: "ב", gender: "boy", userId: "moved" }, emit, disconnect },
+        { data: { role: "teacher", userId: "disabled" }, emit, disconnect },
+      ] }),
+    };
+    const result = await recessEndSweep(createRecessSweepState(), {
+      io,
+      refreshProfiles: async () => new Map([
+        ["moved", { role: "kid", is_active: true, grade: "א", gender: "boy" }],
+        ["disabled", { role: "teacher", is_active: false, grade: null, gender: "girl" }],
+      ]),
+      invalidateAuth,
+      isKidAllowed: async (grade) => grade === "ב",
+      rooms: () => [room("changes")],
+    });
+    expect(result.evictedUserIds).toEqual(["moved", "disabled"]);
+    expect(emit).toHaveBeenCalledWith("ROOM_EVENT", { sessionId: "changes", kind: "RECESS_ENDED" });
+    expect(emit).toHaveBeenCalledWith("ROOM_EVENT", { sessionId: "changes", kind: "ACCESS_REVOKED" });
+    expect(invalidateAuth).toHaveBeenCalledWith("disabled");
+  });
+
   it("does not touch classroom drawing rooms", async () => {
     const disconnect = jest.fn();
     const io: RecessIoShape = { in: jest.fn() };

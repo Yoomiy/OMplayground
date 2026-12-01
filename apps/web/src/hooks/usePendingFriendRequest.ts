@@ -1,3 +1,4 @@
+import { createRealtimeRefresh } from "@/lib/realtimeRefresh";
 import { useCallback, useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { respondToFriendRequest } from "@/lib/friendsApi";
@@ -17,58 +18,29 @@ export function usePendingFriendRequest(userId: string | undefined) {
 
     let cancelled = false;
 
-    void (async () => {
-      const { data } = await supabase
+    const recovery = createRealtimeRefresh("friend-requests", async () => {
+      const { data, error } = await supabase
         .from("friendships")
         .select("id, requester_id, addressee_id, status, created_at, updated_at")
         .eq("addressee_id", userId)
         .eq("status", "pending")
         .order("created_at", { ascending: false })
         .limit(1);
-      if (cancelled) return;
+      if (cancelled || error) return false;
       const row = (data?.[0] as FriendshipRow | undefined) ?? null;
       setRequest(row);
-    })();
+    });
 
-    const channel = supabase
+    recovery.subscribe(() => supabase
       .channel(`friend-requests:${userId}`)
-      .on(
-        "postgres_changes",
-        {
-          event: "INSERT",
-          schema: "public",
-          table: "friendships",
-          filter: `addressee_id=eq.${userId}`
-        },
-        (payload) => {
-          const row = payload.new as FriendshipRow;
-          if (row.status === "pending") {
-            setRequest(row);
-          }
-        }
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "UPDATE",
-          schema: "public",
-          table: "friendships",
-          filter: `addressee_id=eq.${userId}`
-        },
-        (payload) => {
-          const row = payload.new as FriendshipRow;
-          setRequest((prev) => {
-            if (!prev || prev.id !== row.id) return prev;
-            if (row.status !== "pending") return null;
-            return row;
-          });
-        }
-      )
-      .subscribe();
+      .on("postgres_changes", {
+        event: "*", schema: "public", table: "friendships", filter: `addressee_id=eq.${userId}`,
+      }, recovery.refresh)
+    );
 
     return () => {
       cancelled = true;
-      void supabase.removeChannel(channel);
+      recovery.dispose();
     };
   }, [userId]);
 

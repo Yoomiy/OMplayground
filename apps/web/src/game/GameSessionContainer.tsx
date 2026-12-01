@@ -1,3 +1,5 @@
+import { watchRoomSession } from "@/lib/roomSessionSnapshot";
+import { useAuth } from "@/hooks/useAuth";
 import { rematchEndMessage, type RematchClosure } from "@/lib/rematchPresentation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -21,7 +23,7 @@ type RoomEvent =
   | { kind: "GAME_PAUSED" }
   | { kind: "GAME_RESUMED" }
   | { kind: "HOST_LEFT"; newHostId?: string }
-  | { kind: "RECESS_ENDED" }
+  | { kind: "RECESS_ENDED" | "ACCESS_REVOKED" }
   | { kind: "ROOM_FULL" }
   | { kind: "PLAYER_JOINED"; player?: RoomPlayer }
   | { kind: "PLAYER_LEFT"; player?: RoomPlayer }
@@ -110,6 +112,7 @@ export interface GameSessionContainerProps {
 
 export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
   const navigate = useNavigate();
+  const { user } = useAuth();
   const [searchParams] = useSearchParams();
   const inviteCode = searchParams.get("invite") ?? undefined;
   const requestedParticipationMode =
@@ -289,7 +292,11 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
           case "HOST_LEFT":
             setToast("המארח עזב — הקברניט הוחלף");
             return;
+          case "ACCESS_REVOKED":
+            window.dispatchEvent(new Event("playground-access-changed"));
+            return;
           case "RECESS_ENDED":
+            window.dispatchEvent(new Event("playground-access-changed"));
             recessEndedRef.current = true;
             setToast("ההפסקה הסתיימה");
             return;
@@ -351,48 +358,13 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
   }, [sessionId, inviteCode, navigate, requestedParticipationMode]);
 
   useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      const { data, error } = await supabase
-        .from("game_sessions")
-        .select("is_open, invitation_code")
-        .eq("id", sessionId)
-        .maybeSingle();
-      if (cancelled || error || !data) return;
-      setRoomIsOpen(data.is_open);
-      setInvitationCode(data.invitation_code);
-    })();
-
-    const channel = supabase
-      .channel(`session-privacy:${sessionId}`)
-      .on(
-        "postgres_changes",
-        {
-          event: "UPDATE",
-          schema: "public",
-          table: "game_sessions",
-          filter: `id=eq.${sessionId}`
-        },
-        (payload) => {
-          const next = payload.new as {
-            is_open?: boolean;
-            invitation_code?: string;
-          };
-          if (typeof next.is_open === "boolean") {
-            setRoomIsOpen(next.is_open);
-          }
-          if (typeof next.invitation_code === "string") {
-            setInvitationCode(next.invitation_code);
-          }
-        }
-      )
-      .subscribe();
-
-    return () => {
-      cancelled = true;
-      void supabase.removeChannel(channel);
-    };
-  }, [sessionId]);
+    if (!user?.id) return;
+    return watchRoomSession(user.id, sessionId, (snapshot) => {
+      if (!snapshot) return;
+      setRoomIsOpen(snapshot.is_open);
+      setInvitationCode(snapshot.invitation_code);
+    });
+  }, [sessionId, user?.id]);
 
   const stopGame = useCallback(() => {
     const s = socketRef.current;

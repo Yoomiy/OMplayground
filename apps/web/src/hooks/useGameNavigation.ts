@@ -1,3 +1,4 @@
+import { watchRoomSession } from "@/lib/roomSessionSnapshot";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { supabase } from "@/lib/supabase";
@@ -15,6 +16,7 @@ export function useGameNavigation() {
     key: "",
     phase: "unknown",
   });
+  const revision = useRef(0);
   const live = useRef(key);
   live.current = key;
   const inFlight = useRef<{
@@ -28,6 +30,7 @@ export function useGameNavigation() {
     if (inFlight.current?.key === key) return inFlight.current.promise;
     if (!retryGate.allows(manual)) return "unknown";
     inFlight.current?.controller.abort();
+    const started = revision.current;
     const request = {
       key,
       controller: new AbortController(),
@@ -60,43 +63,22 @@ export function useGameNavigation() {
         if (inFlight.current === request) inFlight.current = null;
       }
       if (live.current !== key || request.controller.signal.aborted) return "unknown";
-      setState({ key, phase });
+      if (started === revision.current) setState({ key, phase });
       return phase;
     })();
     return request.promise;
   }, [sessionId, localPhase, key, retryGate]);
   useEffect(() => {
-    if (!sessionId) return;
-    let disposed = false;
-    const refresh = () => {
-      if (!disposed && !document.hidden) void inspect(false);
-    };
-    refresh();
-    const timer = setInterval(refresh, 3000);
-    const channel = sessionId
-      ? supabase
-          .channel(`navigation:${sessionId}:${crypto.randomUUID()}`)
-          .on(
-            "postgres_changes",
-            {
-              event: "UPDATE",
-              schema: "public",
-              table: "game_sessions",
-              filter: `id=eq.${sessionId}`,
-            },
-            refresh,
-          )
-          .subscribe()
-      : null;
-    window.addEventListener("focus", refresh);
+    if (!sessionId || !user?.id) return;
+    const stop = watchRoomSession(user.id, sessionId, (snapshot) => {
+      revision.current++;
+      setState({ key, phase: roomPhaseFromResponse(snapshot) });
+    });
     return () => {
-      disposed = true;
+      stop();
       if (inFlight.current?.key === key) inFlight.current.controller.abort();
-      clearInterval(timer);
-      window.removeEventListener("focus", refresh);
-      if (channel) void supabase.removeChannel(channel).catch(() => {});
     };
-  }, [inspect, sessionId, key]);
+  }, [sessionId, key, user?.id]);
   return {
     key,
     pathname,

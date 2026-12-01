@@ -76,6 +76,7 @@ async function fixture(background = false) {
     body: any;
     query: string;
   }> = [];
+  let closureJob: Record<string, unknown> | undefined;
   let failReadiness = false;
   let failMedia = false;
   let failAttendance = false;
@@ -144,6 +145,10 @@ async function fixture(background = false) {
     }
     const table = url.pathname.slice("/rest/v1/".length);
     if (table.startsWith("rpc/")) {
+      if (table === "rpc/claim_classroom_close_job") {
+        reply(closureJob ? [closureJob] : []);
+        return;
+      }
       if (table === "rpc/patch_classroom_session_settings") {
         Object.assign(room.settings, body.p_patch);
         reply(room.settings);
@@ -155,6 +160,12 @@ async function fixture(background = false) {
         return;
       }
       reply(null);
+      return;
+    }
+    if (table === "classroom_close_jobs") {
+      if (req.method === "DELETE") closureJob = undefined;
+      else if (closureJob) Object.assign(closureJob, body);
+      reply({ classroom_id: room.id });
       return;
     }
     if (table === "classroom_sessions") {
@@ -170,6 +181,10 @@ async function fixture(background = false) {
         return;
       }
       if (req.method === "PATCH") {
+        if (body.status === "ended" && room.status === "active") closureJob = {
+          classroom_id: room.id, room_code: room.room_code, claim_id: "claim",
+          board_closed: false, participants_evicted: false, media_deleted: false, attempts: 0,
+        };
         Object.assign(room, body);
         reply([room]);
         return;
