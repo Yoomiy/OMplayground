@@ -34,8 +34,8 @@ db.exec(`CREATE SCHEMA auth;
   $$;`);
 for (const migration of [
   "20260610160000_audit_log_correlation_id.sql",
-  "20261118000000_game_save_retention.sql",
-  "20261201000000_align_admin_game_expiry.sql",
+  "20261201160000_game_save_retention.sql",
+  "20261201161000_align_admin_game_expiry.sql",
 ]) {
   db.exec(readFileSync(new URL(`../../../../supabase/migrations/${migration}`, import.meta.url), "utf8"));
 }
