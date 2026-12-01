@@ -59,6 +59,18 @@ export function usePlaygroundAccess(user: User | null) {
     return promise;
   }, [userId]);
 
+  const closeRecess = useCallback(() => {
+    if (!userId || scope.current !== userId) return;
+    sequence.current++;
+    pending.current = null;
+    setLoading(false);
+    setState({
+      userId,
+      result: { allowed: false, role: "kid", reason: "outside_recess", message: "ההפסקה הסתיימה" },
+      reopenedAt: null,
+    });
+  }, [userId]);
+
   useEffect(() => {
     setState((previous) => (previous?.userId === userId ? previous : null));
     if (!userId) setLoading(false);
@@ -94,5 +106,5 @@ export function usePlaygroundAccess(user: User | null) {
     return () => window.clearTimeout(timer);
   }, [userId, expiresAt]);
   const reopenedAt = state?.userId === userId ? state.reopenedAt : null;
-  return { result, loading, refresh, reopenedAt };
+  return { result, loading, refresh, reopenedAt, closeRecess };
 }

@@ -31,6 +31,7 @@ export function useRocketSession(sessionId: string, backHref: string) {
   const [status, setStatus] = useState("טוען משחק…");
   const [retry, setRetry] = useState(0);
   const [copied, setCopied] = useState(false);
+  const [inviteLink, setInviteLink] = useState<string | null>(null);
   const service = useMemo(() => {
     try {
       return {
@@ -303,20 +304,19 @@ export function useRocketSession(sessionId: string, backHref: string) {
       );
   };
   const copyInvite = async () => {
-    const { data } = await supabase
-      .from("game_sessions")
-      .select("invitation_code")
-      .eq("id", sessionId)
-      .maybeSingle();
-    if (data?.invitation_code) {
-      try {
-        await navigator.clipboard.writeText(
-          `${window.location.origin}/join/${data.invitation_code}`,
-        );
-        setCopied(true);
-      } catch {
-        setError("לא ניתן להעתיק את ההזמנה. אפשר לשתף אותה מדף הבית.");
-      }
+    const { data, error } = await supabase.rpc("get_game_invite_code", { p_session_id: sessionId });
+    if (error || typeof data !== "string") {
+      setError("לא ניתן לקבל קישור הזמנה כרגע");
+      return;
+    }
+    const link = `${window.location.origin}/join/${encodeURIComponent(data)}`;
+    try {
+      await navigator.clipboard.writeText(link);
+      setInviteLink(null);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+      setInviteLink(link);
     }
   };
 
@@ -385,6 +385,7 @@ export function useRocketSession(sessionId: string, backHref: string) {
     error: (startupState?.attempt === bridgeId ? error : null) ?? service.error,
     status,
     copied,
+    inviteLink,
     control,
     copyInvite,
     retry: () => setRetry((value) => value + 1),

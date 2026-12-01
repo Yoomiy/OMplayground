@@ -16,7 +16,6 @@ export interface OpenGameRow {
   status: "waiting" | "playing" | "paused" | "completed";
   is_open: boolean;
   gender: "boy" | "girl";
-  invitation_code: string;
   host_grade: string | null;
   created_at: string;
   games: { name_he: string; game_url: string; max_players: number } | null;
@@ -62,7 +61,7 @@ export function useOpenGames(userId: string | undefined, gender: "boy" | "girl" 
         const { data, error } = await supabase
           .from("game_sessions")
           .select(
-            "id, game_id, host_id, host_name, player_ids, player_names, connected_player_names, voxel_presence_expires_at, status, is_open, gender, invitation_code, host_grade, created_at, games ( name_he, game_url, max_players )",
+            "id, game_id, host_id, host_name, player_ids, player_names, connected_player_names, voxel_presence_expires_at, status, is_open, gender, host_grade, created_at, games ( name_he, game_url, max_players )",
           )
           .eq("is_open", true)
           .in("status", ["waiting", "playing"])

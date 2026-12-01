@@ -21,19 +21,16 @@ export function JoinByCodePage() {
     void (async () => {
       try {
         const { data, error } = await supabase
-          .from("game_sessions")
-          .select("id, status")
-          .eq("invitation_code", code)
-          .maybeSingle();
+          .rpc("resolve_game_invite", { p_code: code });
         if (cancelled) return;
         if (error) throw error;
-        if (!data?.id) {
+        if (typeof data !== "string") {
           setErr("קוד הזמנה לא נמצא");
           return;
         }
         const params = new URLSearchParams({ invite: code });
         if (profile?.role === "teacher") params.set("mode", "player");
-        navigate(`/play/${data.id}?${params.toString()}`, { replace: true });
+        navigate(`/play/${data}?${params.toString()}`, { replace: true });
       } catch {
         if (!cancelled) setErr("לא ניתן לבדוק את ההזמנה כרגע. אפשר לנסות שוב");
       }

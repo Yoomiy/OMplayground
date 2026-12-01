@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { supabase } from "@/lib/supabase";
 import { usernameToSyntheticEmail } from "@/lib/username";
 import { getPlaygroundAccessForUser } from "@/lib/recessAccess";
@@ -9,6 +9,7 @@ import { PasswordInput } from "@/components/PasswordInput";
 
 export function LoginPage() {
   const navigate = useNavigate();
+  const location = useLocation();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -33,6 +34,14 @@ export function LoginPage() {
       setError("אין משתמש אחרי התחברות");
       setLoading(false);
       return;
+    }
+    const returnTo: unknown = location.state?.returnTo;
+    if (typeof returnTo === "string" && /^\/(?![\/\\])/.test(returnTo)) {
+      const target = new URL(returnTo, window.location.origin);
+      if (target.origin === window.location.origin && !target.pathname.startsWith("//") && target.pathname !== "/login") {
+        navigate(target.pathname + target.search + target.hash, { replace: true });
+        return;
+      }
     }
     const access = await getPlaygroundAccessForUser(uid);
     if (!access.allowed) {

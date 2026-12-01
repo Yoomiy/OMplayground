@@ -88,6 +88,7 @@ import {
   type CanonicalDrawingLiveState
 } from "./canonicalDrawingState";
 import { drawingLogContext, drawingSyncPhase } from "./drawingObservability";
+import { RoomMembershipQueue } from "./roomMembershipQueue";
 import { KeyedSingleFlight } from "./keyedSingleFlight";
 import { createGameVoiceToken, GameVoiceConfigError } from "./gameVoiceToken";
 
@@ -139,6 +140,7 @@ interface ClassroomDrawingPolicy {
 const classroomDrawingPolicies = new Map<string, ClassroomDrawingPolicy>();
 const classroomDrawingPolicyLoads = new Map<string, Promise<ClassroomDrawingPolicy>>();
 const canonicalDrawingLiveStates = new Map<string, CanonicalDrawingLiveState>();
+const roomMembership = new RoomMembershipQueue();
 const canonicalDrawingPersistence = new KeyedSingleFlight();
 const classroomDrawingViewports = new Map<string, { scrollX: number; scrollY: number; zoom: number }>();
 const canonicalDrawingSyncTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -907,7 +909,6 @@ io.on("connection", (socket) => {
   }
 
   async function resumeRoom(room: Room<unknown>) {
-    room.paused = false;
     if (supabaseAdmin && !isClassroomDrawingRoom(room)) {
       await persistGameResumed({
         supabase: supabaseAdmin,
@@ -915,6 +916,7 @@ io.on("connection", (socket) => {
         ...connectedPayload(room)
       });
     }
+    room.paused = false;
     io.to(`session:${room.sessionId}`).emit("ROOM_EVENT", {
       sessionId: room.sessionId,
       kind: "GAME_RESUMED"
@@ -1014,142 +1016,124 @@ io.on("connection", (socket) => {
         reply?.({ ok: false, error: { code: "BAD_REQUEST", message: "sessionId required" } });
         return;
       }
-      const prevSessionId = socket.data.sessionId as string | undefined;
-      if (prevSessionId && prevSessionId !== sessionId) {
-        await handleLeave(prevSessionId);
-      }
-      if (!supabaseAdmin) {
-        reply?.({ ok: false, error: { code: "SERVER_CONFIG", message: "Supabase not configured" } });
-        return;
-      }
-      const { data: session, error } = await supabaseAdmin
-        .from("game_sessions")
-        .select(
-          "id, game_id, classroom_id, gender, player_ids, player_names, host_id, status, game_state, is_open, invitation_code, peak_player_count, games ( game_url, min_players )"
-        )
-        .eq("id", sessionId)
-        .maybeSingle();
-      if (error || !session) {
-        reply?.({ ok: false, error: { code: "NOT_FOUND", message: "Session not found" } });
-        return;
-      }
-      const gameRow = (session as { games?: { game_url?: string; min_players?: number } | null })
-        .games;
-      const gameKey = gameRow?.game_url ?? "";
-      const gameModule = getGameModule(gameKey);
-      if (!gameModule) {
-        reply?.({
-          ok: false,
-          error: { code: "GAME_UNSUPPORTED", message: `No module for game '${gameKey}'` }
-        });
-        return;
-      }
-      const role = socket.data.role as string;
-      const requestedTeacherPlayer =
-        role === "teacher" && payload?.participationMode === "player";
-      if ((requestedTeacherPlayer || !isGameInspectorRole(role)) && session.gender && session.gender !== "all" && (session.gender as string) !== gender) {
-        reply?.({
-          ok: false,
-          error: { code: "GENDER_MISMATCH", message: "Wrong gender partition" }
-        });
-        return;
-      }
-      const sess = session as { status?: string; game_state?: unknown };
-      const existingRoom = getRoom(sessionId);
-      const playerIds = ((session.player_ids as string[]) ?? []).map(String);
-      const playerNames = ((session.player_names as string[]) ?? []).map(String);
-      const hostId = session.host_id ? String(session.host_id) : null;
-      const isOpen = (session as { is_open?: boolean }).is_open !== false;
-      const classroomId = session.classroom_id ? String(session.classroom_id) : null;
-      const classroomRoomCode =
-        gameKey === "drawing" && classroomId && String(session.invitation_code ?? "").startsWith("class-draw-")
-          ? String(session.invitation_code).slice("class-draw-".length)
-          : null;
-      let drawingContext: DrawingRoomContext | undefined = gameKey === "drawing"
-        ? { boardMode: "game" }
-        : undefined;
-      if (classroomRoomCode) {
-        let policy: ClassroomDrawingPolicy = {
-          classroomId: "unknown",
-          allowWhiteboardDraw: false,
-          whiteboardOverrides: {},
-          delegateParticipantKeys: {},
-          delegateIds: {},
-          active: false
-        };
-        try {
-          policy = await loadClassroomDrawingPolicy(classroomRoomCode, classroomId ?? undefined);
-        } catch (err) {
-          logger.warn({
-            message: "Classroom drawing policy load failed",
-            sessionId,
-            err: logError(err)
-          });
+      try {
+        const prevSessionId = socket.data.sessionId as string | undefined;
+        if (prevSessionId && prevSessionId !== sessionId) {
+          await handleLeave(prevSessionId);
         }
-        const delegate = socket.data.classroomDelegate as
-          | { roomCode: string; identity: string }
-          | undefined;
-        const boardCapability = socket.data.classroomBoardCapability;
-        const hasMatchingBoardCapability = matchesClassroomBoardCapability(
-          boardCapability,
-          { classroomId: policy.classroomId, roomCode: classroomRoomCode },
-          userId
-        );
-        if (!policy.active || (!hasMatchingBoardCapability && !delegate)) {
+        await roomMembership.run(sessionId, joinRoom);
+      } catch (error) {
+        logger.warn({ message: "Room join failed", sessionId, err: logError(error) });
+        reply?.({ ok: false, error: { code: "JOIN_FAILED", message: "לא ניתן להצטרף כרגע. אפשר לנסות שוב" } });
+      }
+
+      async function joinRoom() {
+        if (!socket.connected) return;
+        if (!supabaseAdmin) {
+          reply?.({ ok: false, error: { code: "SERVER_CONFIG", message: "Supabase not configured" } });
+          return;
+        }
+        const { data: session, error } = await supabaseAdmin
+          .from("game_sessions")
+          .select(
+            "id, game_id, classroom_id, gender, player_ids, player_names, host_id, status, game_state, is_open, invitation_code, peak_player_count, games ( game_url, min_players )"
+          )
+          .eq("id", sessionId)
+          .maybeSingle();
+        if (error || !session) {
+          reply?.({ ok: false, error: { code: "NOT_FOUND", message: "Session not found" } });
+          return;
+        }
+        const gameRow = (session as { games?: { game_url?: string; min_players?: number } | null })
+          .games;
+        const gameKey = gameRow?.game_url ?? "";
+        const gameModule = getGameModule(gameKey);
+        if (!gameModule) {
           reply?.({
             ok: false,
-            error: { code: "CLASSROOM_ACCESS_REQUIRED", message: "נדרשת כניסה דרך הכיתה" }
+            error: { code: "GAME_UNSUPPORTED", message: `No module for game '${gameKey}'` }
           });
           return;
         }
-        socket.data.classroomDrawing = {
-          sessionId,
-          classroomId: policy.classroomId,
-          roomCode: classroomRoomCode,
-          isHost:
-            role === "teacher" ||
-            role === "admin" ||
-            hostId === userId ||
-            (hasMatchingBoardCapability && boardCapability?.isHost === true && boardCapability?.role !== "classroom_delegate") ||
-            (delegate?.roomCode === classroomRoomCode && delegate.identity === userId)
-          ,isStaffHost:
-            role === "teacher" ||
-            role === "admin" ||
-            hostId === userId ||
-            (hasMatchingBoardCapability && boardCapability?.isHost === true && boardCapability?.role !== "classroom_delegate")
-        };
-        drawingContext = {
-          boardMode: "classroom",
-          classroomId: policy.classroomId,
-          roomCode: classroomRoomCode
-        };
-        logger.info({
-          correlationId: socket.data.correlationId,
-          userId,
-          sessionId,
-          protocol: "socket",
-          message: "Drawing board context resolved",
-          context: {
-            event: "DRAWING_BOARD_CONTEXT_RESOLVED",
-            component: "drawing-board",
-            boardMode: "classroom",
+        const role = socket.data.role as string;
+        const requestedTeacherPlayer =
+          role === "teacher" && payload?.participationMode === "player";
+        if ((requestedTeacherPlayer || !isGameInspectorRole(role)) && session.gender && session.gender !== "all" && (session.gender as string) !== gender) {
+          reply?.({
+            ok: false,
+            error: { code: "GENDER_MISMATCH", message: "Wrong gender partition" }
+          });
+          return;
+        }
+        const sess = session as { status?: string; game_state?: unknown };
+        const existingRoom = getRoom(sessionId);
+        const playerIds = ((session.player_ids as string[]) ?? []).map(String);
+        const playerNames = ((session.player_names as string[]) ?? []).map(String);
+        const hostId = session.host_id ? String(session.host_id) : null;
+        const isOpen = (session as { is_open?: boolean }).is_open !== false;
+        const classroomId = session.classroom_id ? String(session.classroom_id) : null;
+        const classroomRoomCode =
+          gameKey === "drawing" && classroomId && String(session.invitation_code ?? "").startsWith("class-draw-")
+            ? String(session.invitation_code).slice("class-draw-".length)
+            : null;
+        let drawingContext: DrawingRoomContext | undefined = gameKey === "drawing"
+          ? { boardMode: "game" }
+          : undefined;
+        if (classroomRoomCode) {
+          let policy: ClassroomDrawingPolicy = {
+            classroomId: "unknown",
+            allowWhiteboardDraw: false,
+            whiteboardOverrides: {},
+            delegateParticipantKeys: {},
+            delegateIds: {},
+            active: false
+          };
+          try {
+            policy = await loadClassroomDrawingPolicy(classroomRoomCode, classroomId ?? undefined);
+          } catch (err) {
+            logger.warn({
+              message: "Classroom drawing policy load failed",
+              sessionId,
+              err: logError(err)
+            });
+          }
+          const delegate = socket.data.classroomDelegate as
+            | { roomCode: string; identity: string }
+            | undefined;
+          const boardCapability = socket.data.classroomBoardCapability;
+          const hasMatchingBoardCapability = matchesClassroomBoardCapability(
+            boardCapability,
+            { classroomId: policy.classroomId, roomCode: classroomRoomCode },
+            userId
+          );
+          if (!policy.active || (!hasMatchingBoardCapability && !delegate)) {
+            reply?.({
+              ok: false,
+              error: { code: "CLASSROOM_ACCESS_REQUIRED", message: "נדרשת כניסה דרך הכיתה" }
+            });
+            return;
+          }
+          socket.data.classroomDrawing = {
+            sessionId,
             classroomId: policy.classroomId,
             roomCode: classroomRoomCode,
-            isHost: socket.data.classroomDrawing.isHost,
-            allowWhiteboardDraw: policy.allowWhiteboardDraw,
-            isDelegate: Boolean(socket.data.classroomDelegate)
-          }
-        });
-      } else {
-        if (socket.data.classroomBoardCapability) {
-          reply?.({
-            ok: false,
-            error: { code: "CLASSROOM_SCOPE_MISMATCH", message: "Classroom capability cannot join a game" }
-          });
-          return;
-        }
-        socket.data.classroomDrawing = undefined;
-        if (gameKey === "drawing") {
+            isHost:
+              role === "teacher" ||
+              role === "admin" ||
+              hostId === userId ||
+              (hasMatchingBoardCapability && boardCapability?.isHost === true && boardCapability?.role !== "classroom_delegate") ||
+              (delegate?.roomCode === classroomRoomCode && delegate.identity === userId)
+            ,isStaffHost:
+              role === "teacher" ||
+              role === "admin" ||
+              hostId === userId ||
+              (hasMatchingBoardCapability && boardCapability?.isHost === true && boardCapability?.role !== "classroom_delegate")
+          };
+          drawingContext = {
+            boardMode: "classroom",
+            classroomId: policy.classroomId,
+            roomCode: classroomRoomCode
+          };
           logger.info({
             correlationId: socket.data.correlationId,
             userId,
@@ -1159,219 +1143,248 @@ io.on("connection", (socket) => {
             context: {
               event: "DRAWING_BOARD_CONTEXT_RESOLVED",
               component: "drawing-board",
-              boardMode: "game"
+              boardMode: "classroom",
+              classroomId: policy.classroomId,
+              roomCode: classroomRoomCode,
+              isHost: socket.data.classroomDrawing.isHost,
+              allowWhiteboardDraw: policy.allowWhiteboardDraw,
+              isDelegate: Boolean(socket.data.classroomDelegate)
             }
           });
-        }
-      }
-      if (
-        !isOpen &&
-        (requestedTeacherPlayer || !isGameInspectorRole(role)) &&
-        !playerIds.includes(userId) &&
-        hostId !== userId
-      ) {
-        const invited = await canJoinClosedSession({
-          supabase: supabaseAdmin,
-          sessionId,
-          userId,
-          sessionInvitationCode: String(
-            (session as { invitation_code?: string }).invitation_code ?? ""
-          ),
-          invitationCode: payload?.invitationCode
-        });
-        if (!invited) {
-          reply?.({
-            ok: false,
-            error: {
-              code: "SESSION_CLOSED",
-              message: "החדר סגור — נדרשת הזמנה"
-            }
-          });
-          return;
-        }
-      }
-      if (sess.status === "paused" && !playerIds.includes(userId) && !classroomRoomCode) {
-        reply?.({
-          ok: false,
-          error: {
-            code: "NOT_IN_ROSTER",
-            message: "רק שחקני המשחק המקורי יכולים להמשיך משחק מושהה"
+        } else {
+          if (socket.data.classroomBoardCapability) {
+            reply?.({
+              ok: false,
+              error: { code: "CLASSROOM_SCOPE_MISMATCH", message: "Classroom capability cannot join a game" }
+            });
+            return;
           }
-        });
-        return;
-      }
-      if (sess.status === "completed") {
-        reply?.({
-          ok: false,
-          error: {
-            code: "SESSION_COMPLETED",
-            message: "המשחק כבר הסתיים"
-          }
-        });
-        return;
-      }
-      const resumedState =
-        sess.game_state != null && (sess.status === "paused" || gameKey === "drawing")
-          ? sess.game_state
-          : undefined;
-      const room = getOrCreateRoom(sessionId, {
-        gameId: session.game_id as string,
-        gameKey,
-        drawingContext,
-        module: gameModule,
-        gender: (session.gender as "boy" | "girl" | "all") || gender,
-        hostId,
-        minPlayers: gameRow?.min_players ?? gameModule.minPlayers,
-        roster: playerIds.map((id, i) => ({
-          userId: id,
-          displayName: playerNames[i] ?? "שחקן"
-        })),
-        paused: sess.status === "paused",
-        peakPlayerCount: (session as any).peak_player_count ?? 0,
-        resumedState
-      });
-      if (!existingRoom) {
-        stats.onRoomCreated(sessionId, gameKey);
-      }
-      // Staff inspection stays seatless. A teacher may explicitly request a
-      // real player seat from the playground, while classroom drawing keeps
-      // its established teacher-authority path.
-      const staffShouldObserve =
-        isGameInspectorRole(role) && (!requestedTeacherPlayer || Boolean(classroomRoomCode));
-      if (staffShouldObserve) {
-        attachSpectator(room, userId, displayName);
-        await socket.join(`session:${sessionId}`);
-        socket.data.sessionId = sessionId;
-        socket.data.isSpectator = true;
-        if (gameKey === "drawing") {
-          serveCanonicalDrawing(room, "teacher-spectator-join");
-        }
-        emitSnapshot(room);
-        const spectateAck = wrapAck("SPECTATE", started, sessionId, ack);
-        spectateAck?.({ ok: true, spectator: true });
-        return;
-      }
-      const wasActiveBeforeJoin = room.hasBeenActive;
-      const wasIdle = isRoomIdle(room);
-      const playerCountBeforeJoin = room.players.size;
-      const assigned = assignPlayer(room, userId, displayName, {
-        isTeacher: requestedTeacherPlayer
-      });
-      if ("error" in assigned) {
-        if (assigned.error.code === "ROOM_FULL" && requestedTeacherPlayer) {
-          attachSpectator(room, userId, displayName);
-          await socket.join(`session:${sessionId}`);
-          socket.data.sessionId = sessionId;
-          socket.data.isSpectator = true;
+          socket.data.classroomDrawing = undefined;
           if (gameKey === "drawing") {
-            serveCanonicalDrawing(room, "teacher-spectator-join");
+            logger.info({
+              correlationId: socket.data.correlationId,
+              userId,
+              sessionId,
+              protocol: "socket",
+              message: "Drawing board context resolved",
+              context: {
+                event: "DRAWING_BOARD_CONTEXT_RESOLVED",
+                component: "drawing-board",
+                boardMode: "game"
+              }
+            });
           }
-          emitSnapshot(room);
-          reply?.({ ok: true, spectator: true, fallbackReason: "ROOM_FULL" });
-          return;
         }
-        // Children who overflow an otherwise joinable shared game retain the
-        // established child-spectator path. Other failures remain rejections.
-        if (assigned.error.code === "ROOM_FULL" && role === "kid") {
-          attachSpectator(room, userId, displayName, { childSpectator: true });
-          try {
-            await persistChildSpectators(room);
-          } catch (error) {
-            removeSpectatorFromRoom(sessionId, userId);
+        if (
+          !isOpen &&
+          (requestedTeacherPlayer || !isGameInspectorRole(role)) &&
+          !playerIds.includes(userId) &&
+          hostId !== userId
+        ) {
+          const invited = await canJoinClosedSession({
+            supabase: supabaseAdmin,
+            sessionId,
+            userId,
+            sessionInvitationCode: String(
+              (session as { invitation_code?: string }).invitation_code ?? ""
+            ),
+            invitationCode: payload?.invitationCode
+          });
+          if (!invited) {
             reply?.({
               ok: false,
               error: {
-                code: "PERSIST_FAILED",
-                message: error instanceof Error ? error.message : "לא ניתן לחבר צופה לצ׳אט"
+                code: "SESSION_CLOSED",
+                message: "החדר סגור — נדרשת הזמנה"
               }
             });
             return;
           }
-          await socket.join(`session:${sessionId}`);
-          socket.data.sessionId = sessionId;
-          socket.data.isSpectator = true;
-          if (gameKey === "drawing") {
-            serveCanonicalDrawing(room, "child-spectator-join");
-          }
-          emitSnapshot(room);
-          reply?.({ ok: true, spectator: true });
+        }
+        if (sess.status === "paused" && !playerIds.includes(userId) && !classroomRoomCode) {
+          reply?.({
+            ok: false,
+            error: {
+              code: "NOT_IN_ROSTER",
+              message: "רק שחקני המשחק המקורי יכולים להמשיך משחק מושהה"
+            }
+          });
           return;
         }
-        reply?.({ ok: false, error: assigned.error });
-        return;
-      }
-      if (room.paused && classroomRoomCode) {
-        await resumeRoom(room);
-      }
-      if (!classroomRoomCode && !isRoomIdle(room)) {
-        if (wasIdle) {
-          for (const p of room.players.values()) {
-            recordLaunch(sessionId, p.userId, room.gameKey);
-          }
-        } else {
-          recordLaunch(sessionId, userId, room.gameKey);
+        if (sess.status === "completed") {
+          reply?.({
+            ok: false,
+            error: {
+              code: "SESSION_COMPLETED",
+              message: "המשחק כבר הסתיים"
+            }
+          });
+          return;
         }
-      }
-      socket.data.isSpectator = false;
-      await socket.join(`session:${sessionId}`);
-      socket.data.sessionId = sessionId;
-      if (gameKey === "drawing") {
-        serveCanonicalDrawing(room, "join");
-      }
-      try {
-        if (!isClassroomDrawingRoom(room)) await persistPlayerJoin({
-          supabase: supabaseAdmin,
-          sessionId,
-          session: {
-            player_ids: (session.player_ids as string[]) ?? [],
-            player_names: (session.player_names as string[]) ?? [],
-            status: session.status as
-              | "waiting"
-              | "playing"
-              | "paused"
-              | "completed"
-          },
-          userId,
-          displayName,
-          ...connectedPayload(room),
-          roomStatusIsIdle: isRoomIdle(room),
-          peakPlayerCount: room.peakPlayerCount
+        if (!socket.connected) return;
+        const resumedState =
+          sess.game_state != null && (sess.status === "paused" || gameKey === "drawing")
+            ? sess.game_state
+            : undefined;
+        const room = getOrCreateRoom(sessionId, {
+          gameId: session.game_id as string,
+          gameKey,
+          drawingContext,
+          module: gameModule,
+          gender: (session.gender as "boy" | "girl" | "all") || gender,
+          hostId,
+          minPlayers: gameRow?.min_players ?? gameModule.minPlayers,
+          roster: playerIds.map((id, i) => ({
+            userId: id,
+            displayName: playerNames[i] ?? "שחקן"
+          })),
+          paused: sess.status === "paused",
+          peakPlayerCount: (session as any).peak_player_count ?? 0,
+          resumedState
         });
-      } catch (error) {
-        removePlayerFromRoom(sessionId, userId);
-        if (!wasActiveBeforeJoin) {
-          room.hasBeenActive = false;
-          room.state = room.module.initialState(connectedPlayers(room));
+        if (!existingRoom) {
+          stats.onRoomCreated(sessionId, gameKey);
         }
-        await socket.leave(`session:${sessionId}`);
-        socket.data.sessionId = undefined;
-        emitSnapshot(room);
-        const conflict = String((error as { message?: string })?.message).includes("PLAYER_IN_ANOTHER_GAME");
-        reply?.({ ok: false, error: { code: conflict ? "PLAYER_IN_ANOTHER_GAME" : "PERSIST_FAILED", message: conflict ? "יש לצאת מהמשחק הנוכחי לפני הכניסה למשחק אחר" : "לא ניתן להצטרף כרגע. אפשר לנסות שוב" } });
-        return;
-      }
-      io.to(`session:${sessionId}`).emit("ROOM_EVENT", {
-        sessionId,
-        kind: "PLAYER_JOINED",
-        player: assigned.player
-      });
-      if (
-        isOpen &&
-        playerCountBeforeJoin < room.module.maxPlayers &&
-        room.players.size === room.module.maxPlayers
-      ) {
-        const peers = await io.in(`session:${sessionId}`).fetchSockets();
-        for (const peer of peers) {
-          if (peer.data.userId === room.hostId) {
-            peer.emit("ROOM_EVENT", { sessionId, kind: "ROOM_FULL" });
+        // Staff inspection stays seatless. A teacher may explicitly request a
+        // real player seat from the playground, while classroom drawing keeps
+        // its established teacher-authority path.
+        const staffShouldObserve =
+          isGameInspectorRole(role) && (!requestedTeacherPlayer || Boolean(classroomRoomCode));
+        if (staffShouldObserve) {
+          attachSpectator(room, userId, displayName);
+          socket.data.sessionId = sessionId;
+          socket.data.isSpectator = true;
+          await socket.join(`session:${sessionId}`);
+          if (gameKey === "drawing") {
+            serveCanonicalDrawing(room, "teacher-spectator-join");
+          }
+          emitSnapshot(room);
+          const spectateAck = wrapAck("SPECTATE", started, sessionId, ack);
+          spectateAck?.({ ok: true, spectator: true });
+          return;
+        }
+        const wasActiveBeforeJoin = room.hasBeenActive;
+        const wasIdle = isRoomIdle(room);
+        const playerCountBeforeJoin = room.players.size;
+        const alreadySeated = room.players.has(userId);
+        const alreadyRostered = room.roster.some((player) => player.userId === userId);
+        const previousHostId = room.hostId;
+        const assigned = assignPlayer(room, userId, displayName, {
+          isTeacher: requestedTeacherPlayer
+        });
+        if ("error" in assigned) {
+          if (assigned.error.code === "ROOM_FULL" && requestedTeacherPlayer) {
+            attachSpectator(room, userId, displayName);
+            socket.data.sessionId = sessionId;
+            socket.data.isSpectator = true;
+            await socket.join(`session:${sessionId}`);
+            if (gameKey === "drawing") {
+              serveCanonicalDrawing(room, "teacher-spectator-join");
+            }
+            emitSnapshot(room);
+            reply?.({ ok: true, spectator: true, fallbackReason: "ROOM_FULL" });
+            return;
+          }
+          // Children who overflow an otherwise joinable shared game retain the
+          // established child-spectator path. Other failures remain rejections.
+          if (assigned.error.code === "ROOM_FULL" && role === "kid") {
+            attachSpectator(room, userId, displayName, { childSpectator: true });
+            socket.data.sessionId = sessionId;
+            socket.data.isSpectator = true;
+            try {
+              await persistChildSpectators(room);
+            } catch (error) {
+              removeSpectatorFromRoom(sessionId, userId);
+              socket.data.sessionId = undefined;
+              socket.data.isSpectator = false;
+              reply?.({
+                ok: false,
+                error: {
+                  code: "PERSIST_FAILED",
+                  message: error instanceof Error ? error.message : "לא ניתן לחבר צופה לצ׳אט"
+                }
+              });
+              return;
+            }
+            await socket.join(`session:${sessionId}`);
+            if (gameKey === "drawing") {
+              serveCanonicalDrawing(room, "child-spectator-join");
+            }
+            emitSnapshot(room);
+            reply?.({ ok: true, spectator: true });
+            return;
+          }
+          reply?.({ ok: false, error: assigned.error });
+          return;
+        }
+        if (room.paused && classroomRoomCode) {
+          await resumeRoom(room);
+        }
+        socket.data.isSpectator = false;
+        socket.data.sessionId = sessionId;
+        await socket.join(`session:${sessionId}`);
+        try {
+          if (!isClassroomDrawingRoom(room)) await persistPlayerJoin({
+            supabase: supabaseAdmin,
+            sessionId,
+            userId,
+            displayName,
+            ...connectedPayload(room),
+            roomStatusIsIdle: isRoomIdle(room),
+            peakPlayerCount: room.peakPlayerCount
+          });
+        } catch (error) {
+          if (!alreadySeated) {
+            removePlayerFromRoom(sessionId, userId);
+            room.hostId = previousHostId;
+            if (!alreadyRostered) room.roster = room.roster.filter((player) => player.userId !== userId);
+          }
+          if (!wasActiveBeforeJoin) {
+            room.hasBeenActive = false;
+            room.state = room.module.initialState(connectedPlayers(room));
+          }
+          await socket.leave(`session:${sessionId}`);
+          socket.data.sessionId = undefined;
+          emitSnapshot(room);
+          const conflict = String((error as { message?: string })?.message).includes("PLAYER_IN_ANOTHER_GAME");
+          reply?.({ ok: false, error: { code: conflict ? "PLAYER_IN_ANOTHER_GAME" : "PERSIST_FAILED", message: conflict ? "יש לצאת מהמשחק הנוכחי לפני הכניסה למשחק אחר" : "לא ניתן להצטרף כרגע. אפשר לנסות שוב" } });
+          return;
+        }
+        if (!alreadySeated && !classroomRoomCode && !isRoomIdle(room)) {
+          if (wasIdle) {
+            for (const p of room.players.values()) {
+              recordLaunch(sessionId, p.userId, room.gameKey);
+            }
+          } else {
+            recordLaunch(sessionId, userId, room.gameKey);
           }
         }
+        if (socket.connected && gameKey === "drawing") {
+          serveCanonicalDrawing(room, "join");
+        }
+        io.to(`session:${sessionId}`).emit("ROOM_EVENT", {
+          sessionId,
+          kind: "PLAYER_JOINED",
+          player: assigned.player
+        });
+        if (
+          isOpen &&
+          playerCountBeforeJoin < room.module.maxPlayers &&
+          room.players.size === room.module.maxPlayers
+        ) {
+          const peers = await io.in(`session:${sessionId}`).fetchSockets();
+          for (const peer of peers) {
+            if (peer.data.userId === room.hostId) {
+              peer.emit("ROOM_EVENT", { sessionId, kind: "ROOM_FULL" });
+            }
+          }
+        }
+        if (room.paused && missingPlayers(room).length === 0) {
+          await resumeRoom(room);
+        }
+        emitSnapshot(room);
+        reply?.({ ok: true, player: assigned.player });
       }
-      if (room.paused && missingPlayers(room).length === 0) {
-        await resumeRoom(room);
-      }
-      emitSnapshot(room);
-      reply?.({ ok: true, player: assigned.player });
     }
   );
 
@@ -2339,8 +2352,12 @@ io.on("connection", (socket) => {
     }
   );
 
-  async function handleLeave(sessionId: string) {
-    if (!userId) return;
+  function handleLeave(sessionId: string) {
+    return roomMembership.run(sessionId, () => leaveRoom(sessionId));
+  }
+
+  async function leaveRoom(sessionId: string) {
+    if (!userId || socket.data.sessionId !== sessionId) return;
     const awarenessClientIds = [
       ...(socket.data.canonicalDrawingAwarenessClientIds ?? [])
     ];
@@ -2582,7 +2599,10 @@ completionRetry.unref();
 const admissionHeartbeat = setInterval(() => {
   if (!supabaseAdmin) return;
   for (const room of listRooms()) {
-    observeBackgroundTask(logger, persistAdmissionHeartbeat(supabaseAdmin, room), "ADMISSION_HEARTBEAT_FAILED", {
+    observeBackgroundTask(logger, roomMembership.run(room.sessionId, async () => {
+      const current = getRoom(room.sessionId);
+      if (current && supabaseAdmin) await persistAdmissionHeartbeat(supabaseAdmin, current);
+    }), "ADMISSION_HEARTBEAT_FAILED", {
       sessionId: room.sessionId
     });
   }

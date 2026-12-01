@@ -1,12 +1,14 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { createContext, useEffect, useState, type ReactNode } from "react";
 import { CircleCheck, Clock, RefreshCw } from "lucide-react";
-import { Navigate } from "react-router-dom";
+import { Navigate, useLocation } from "react-router-dom";
 import { useAuth } from "@/hooks/useAuth";
 import { usePlaygroundAccess } from "@/hooks/usePlaygroundAccess";
 import { supabase } from "@/lib/supabase";
 import type { PlaygroundRole } from "@/lib/recessAccess";
 import { useProfile } from "@/hooks/useProfile";
 import { RecessEndingNotice } from "./RecessEndingNotice";
+
+export const RecessEndedContext = createContext<() => void>(() => {});
 
 const RouteFallback = () => (
   <p className="p-8 text-center" role="status">
@@ -87,15 +89,16 @@ export function Protected({
   children: ReactNode;
   allowedRoles?: PlaygroundRole[];
 }) {
+  const location = useLocation();
   const { user, loading: authLoading } = useAuth();
-  const { result, loading: accessLoading, refresh, reopenedAt } = usePlaygroundAccess(user);
+  const { result, loading: accessLoading, refresh, reopenedAt, closeRecess } = usePlaygroundAccess(user);
   const { profile, error: profileError, loading: profileLoading, refetch } = useProfile();
 
   if (authLoading || (user && accessLoading && !result)) {
     return <RouteFallback />;
   }
   if (!user) {
-    return <Navigate to="/login" replace />;
+    return <Navigate to="/login" replace state={{ returnTo: location.pathname + location.search + location.hash }} />;
   }
   if (!result) {
     return <RouteFallback />;
@@ -137,7 +140,7 @@ export function Protected({
   }
   return (
     <>
-      {children}
+      <RecessEndedContext.Provider value={closeRecess}>{children}</RecessEndedContext.Provider>
       {reopenedAt !== null && <RecessReopenedNotice key={reopenedAt} reopenedAt={reopenedAt} />}
       {result.role === "kid" && result.expiresAt !== undefined && (
         <RecessEndingNotice key={`${user.id}:${result.expiresAt}`} userId={user.id} expiresAt={result.expiresAt} />

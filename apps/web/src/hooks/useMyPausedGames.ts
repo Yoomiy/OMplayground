@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { freshSessionPresence } from "@/lib/sessionPresence";
-import { isClassroomDrawingSession } from "@/lib/drawingSessionScope";
 import { reportCaughtError } from "@/utils/telemetry";
 import { backendUnavailable, FeatureRequestError, FeatureRetryGate } from "@/lib/featureRecovery";
 
@@ -13,7 +12,7 @@ export interface MyPausedGameRow {
   last_activity: string | null;
   connected_player_ids: string[];
   connected_player_names: string[];
-  invitation_code: string;
+  classroom_id: string | null;
   games: { name_he: string; game_url: string } | null;
   voxel_presence_expires_at: string | null;
   game_challenges?: { withdrawn_by: string | null }[];
@@ -50,11 +49,11 @@ export function useMyPausedGames(userId: string | undefined, gender: "boy" | "gi
         const { data, error } = await supabase
           .from("game_sessions")
           .select(
-            "id, status, host_name, game_id, last_activity, invitation_code, connected_player_ids, connected_player_names, voxel_presence_expires_at, games ( name_he, game_url ), game_challenges ( withdrawn_by )",
+            "id, status, host_name, game_id, last_activity, classroom_id, connected_player_ids, connected_player_names, voxel_presence_expires_at, games ( name_he, game_url ), game_challenges ( withdrawn_by )",
           )
           .in("status", ["paused", "playing"])
           .contains("player_ids", [userId])
-          .not("invitation_code", "like", "class-draw-%")
+          .is("classroom_id", null)
           .order("last_activity", { ascending: false })
           .limit(20);
         if (userIdRef.current !== userId || version !== requestVersion.current) return;
@@ -67,7 +66,6 @@ export function useMyPausedGames(userId: string | undefined, gender: "boy" | "gi
             .map((row) => freshSessionPresence(row))
             .filter(
               (row) =>
-                !isClassroomDrawingSession(row.invitation_code) &&
                 !row.game_challenges?.some((challenge) => challenge.withdrawn_by === userId) &&
                 !row.connected_player_ids.includes(userId),
             ),
@@ -110,7 +108,7 @@ export function useMyPausedGames(userId: string | undefined, gender: "boy" | "gi
       (row.status === "paused" || row.status === "playing") &&
       Array.isArray(row.player_ids) &&
       row.player_ids.includes(currentUserId) &&
-      !isClassroomDrawingSession(row.invitation_code) &&
+      !row.classroom_id &&
       !freshSessionPresence(row).connected_player_ids?.includes(currentUserId);
 
     const handleRealtime = (payload: any) => {

@@ -52,7 +52,7 @@ export function RocketSessionContainer({ sessionId, backHref = '/home', backLabe
       {document.fullscreenEnabled && <Button size="sm" className={secondary} onClick={() => void toggleFullscreen()}>
         {fullscreen ? <Minimize size={16} /> : <Maximize size={16} />}{fullscreen ? 'יציאה ממסך מלא' : 'מסך מלא'}
       </Button>}
-      <Button size="sm" className={secondary} onClick={() => void game.copyInvite()}>{game.copied ? 'ההזמנה הועתקה' : 'הזמנת חברים'}</Button>
+      {view?.canControl && view.selfUserId === view.hostUserId && <Button size="sm" className={secondary} onClick={() => void game.copyInvite()}>{game.copied ? 'ההזמנה הועתקה' : 'הזמנת חברים'}</Button>}
       <Button size="sm" className={secondary} aria-expanded={socialOpen} onClick={() => setSocialOpen(value => !value)}><MessageCircle size={16} />צ׳אט וקול</Button>
       {view?.canControl && !waiting && !ended && <>
         <Button size="sm" className={secondary} onClick={() => game.control(view.paused ? 'resume' : 'pause')}>
@@ -61,6 +61,16 @@ export function RocketSessionContainer({ sessionId, backHref = '/home', backLabe
         <Button size="sm" className={danger} onClick={() => game.control('end')}><Square size={14} />סיום משחק</Button>
       </>}
     </header>
+    {view?.selfUserId === view?.hostUserId && game.inviteLink && (
+      <input
+        aria-label="קישור הזמנה לחדר"
+        className="w-full rounded-lg border px-3 py-2 text-sm dark:border-white/20 dark:bg-slate-900"
+        dir="ltr"
+        readOnly
+        value={game.inviteLink}
+        onFocus={event => event.currentTarget.select()}
+      />
+    )}
     {(game.status || view?.pending || view?.paused || view?.observer || ended) && <p className="px-3 py-1 text-center text-sm font-bold text-slate-600 dark:text-white/70" role="status">
       {game.status || (ended ? 'המשחק הסתיים.' : view?.paused ? 'המשחק מושהה' : view?.pending ? 'ממתינים לבעיטת הפתיחה הבאה כדי להצטרף' : 'מצב צפייה')}
     </p>}
