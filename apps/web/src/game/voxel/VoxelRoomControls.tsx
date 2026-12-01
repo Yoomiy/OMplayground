@@ -1,4 +1,4 @@
-import { legacyPolling } from "@/lib/realtimeRefresh";
+import { legacyPolling } from "@/lib/pollingRollback";
 import { useEffect, useRef, useState } from "react";
 import type { VoxelApi } from "./session-api";
 

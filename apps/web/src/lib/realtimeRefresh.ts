@@ -4,10 +4,7 @@ import { reportTelemetry } from "@/utils/telemetry";
 
 const heartbeatFailures = new Set<() => void>();
 
-export function legacyPolling(scope: string): boolean {
-  const scopes = (import.meta.env.VITE_POLLING_ROLLBACK as string | undefined)?.split(",").map((value) => value.trim()) ?? [];
-  return scopes.includes("all") || scopes.includes(scope);
-}
+export { legacyPolling } from "./pollingRollback";
 
 /** Serialize and coalesce snapshot reads. The timer exists only during recovery. */
 export function createRealtimeRefresh(

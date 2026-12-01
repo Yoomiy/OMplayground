@@ -84,10 +84,11 @@ const fixture = await build({
         channel: () => {
           let listener;
           const channel = { on: (_kind, _filter, callback) => { listener = callback; listeners.add(callback); return channel; },
-            subscribe: () => channel, close: () => listeners.delete(listener) };
+            subscribe: status => { queueMicrotask(() => status?.("SUBSCRIBED")); return channel; },
+            close: () => listeners.delete(listener) };
           return channel;
         },
-        removeChannel: channel => channel.close(),
+        removeChannel: async channel => { channel.close(); },
       };
       const root = createRoot(document.getElementById("root"));
       window.unmount = () => root.unmount();
