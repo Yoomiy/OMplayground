@@ -22,6 +22,10 @@ $$;
 
 REVOKE ALL ON FUNCTION public.expire_paused_game_saves(boolean) FROM PUBLIC, anon, authenticated, service_role;
 
+CREATE INDEX game_sessions_waiting_expiry
+  ON public.game_sessions (last_activity, id)
+  WHERE status = 'waiting' AND classroom_id IS NULL AND invitation_code NOT LIKE 'class-draw-%';
+
 CREATE OR REPLACE FUNCTION public.cleanup_game_saves()
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 DECLARE
@@ -30,6 +34,33 @@ DECLARE
 BEGIN
   PERFORM set_config('playground.allow_game_session_authority_write', 'true', true);
   PERFORM public.expire_paused_game_saves(true);
+
+  -- Presence arrays can outlive a crashed process. Check the actual player
+  -- claims and allocation leases before closing an abandoned lobby.
+  WITH expired_lobbies AS (
+    SELECT s.id FROM public.game_sessions s
+    WHERE s.status = 'waiting' AND s.last_activity <= ts - interval '24 hours'
+      AND s.classroom_id IS NULL AND s.invitation_code NOT LIKE 'class-draw-%'
+      AND NOT EXISTS (
+        SELECT 1 FROM public.player_game_claims claim
+        WHERE claim.session_id = s.id AND claim.expires_at > ts
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM public.voxel_worlds w
+        WHERE w.session_id = s.id AND w.lease_expires_at > ts
+      )
+      AND NOT CASE
+        WHEN jsonb_typeof(s.game_state -> 'leaseUntil') = 'number'
+        THEN (s.game_state ->> 'leaseUntil')::numeric > extract(epoch FROM ts) * 1000
+        ELSE false
+      END
+    ORDER BY s.last_activity, s.id
+    LIMIT 64 FOR UPDATE OF s SKIP LOCKED
+  )
+  UPDATE public.game_sessions s SET
+    status = 'completed', ended_at = ts, is_open = false,
+    connected_player_ids = '{}', connected_player_names = '{}', connected_observer_ids = '{}'
+  FROM expired_lobbies e WHERE s.id = e.id;
 
   WITH expired_saves AS (
     SELECT s.id FROM public.game_sessions s

@@ -908,19 +908,23 @@ io.on("connection", (socket) => {
     }
   }
 
-  async function resumeRoom(room: Room<unknown>) {
+  const completedRoomError = { code: "SESSION_COMPLETED", message: "המשחק כבר הסתיים" };
+
+  async function resumeRoom(room: Room<unknown>): Promise<boolean> {
     if (supabaseAdmin && !isClassroomDrawingRoom(room)) {
-      await persistGameResumed({
+      const resumed = await persistGameResumed({
         supabase: supabaseAdmin,
         sessionId: room.sessionId,
         ...connectedPayload(room)
       });
+      if (!resumed) return false;
     }
     room.paused = false;
     io.to(`session:${room.sessionId}`).emit("ROOM_EVENT", {
       sessionId: room.sessionId,
       kind: "GAME_RESUMED"
     });
+    return true;
   }
 
   socket.on(
@@ -1350,6 +1354,11 @@ io.on("connection", (socket) => {
           reply?.({ ok: false, error: { code: conflict ? "PLAYER_IN_ANOTHER_GAME" : "PERSIST_FAILED", message: conflict ? "יש לצאת מהמשחק הנוכחי לפני הכניסה למשחק אחר" : "לא ניתן להצטרף כרגע. אפשר לנסות שוב" } });
           return;
         }
+        if (room.paused && missingPlayers(room).length === 0 && !(await resumeRoom(room))) {
+          await leaveRoom(sessionId);
+          reply?.({ ok: false, error: completedRoomError });
+          return;
+        }
         if (!alreadySeated && !classroomRoomCode && !isRoomIdle(room)) {
           if (wasIdle) {
             for (const p of room.players.values()) {
@@ -1378,9 +1387,6 @@ io.on("connection", (socket) => {
               peer.emit("ROOM_EVENT", { sessionId, kind: "ROOM_FULL" });
             }
           }
-        }
-        if (room.paused && missingPlayers(room).length === 0) {
-          await resumeRoom(room);
         }
         emitSnapshot(room);
         reply?.({ ok: true, player: assigned.player });
@@ -2091,25 +2097,32 @@ io.on("connection", (socket) => {
         });
         return;
       }
-      const room = getRoom(sessionId);
-      if (!room) {
-        reply?.({
-          ok: false,
-          error: { code: "NOT_FOUND", message: "Room not loaded" }
+      try {
+        await roomMembership.run(sessionId, async () => {
+          const room = getRoom(sessionId);
+          if (!room) {
+            reply?.({ ok: false, error: { code: "NOT_FOUND", message: "Room not loaded" } });
+            return;
+          }
+          const guard = canResumeGame(room, userId);
+          if (!guard.ok) {
+            reply?.({ ok: false, error: guard.error });
+            return;
+          }
+          if (!(await resumeRoom(room))) {
+            reply?.({ ok: false, error: completedRoomError });
+            return;
+          }
+          for (const player of room.players.values()) {
+            recordLaunch(sessionId, player.userId, room.gameKey);
+          }
+          emitSnapshot(room);
+          reply?.({ ok: true });
         });
-        return;
+      } catch (error) {
+        logger.warn({ message: "Room resume failed", sessionId, err: logError(error) });
+        reply?.({ ok: false, error: { code: "PERSIST_FAILED", message: "לא ניתן להמשיך את המשחק כרגע. אפשר לנסות שוב" } });
       }
-      const guard = canResumeGame(room, userId);
-      if (!guard.ok) {
-        reply?.({ ok: false, error: guard.error });
-        return;
-      }
-      await resumeRoom(room);
-      for (const p of room.players.values()) {
-        recordLaunch(sessionId, p.userId, room.gameKey);
-      }
-      emitSnapshot(room);
-      reply?.({ ok: true });
     }
   );
 

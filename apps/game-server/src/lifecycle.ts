@@ -111,7 +111,7 @@ export async function persistRecessPause(
   args: PersistRecessPauseArgs
 ): Promise<void> {
   const now = args.now ?? new Date().toISOString();
-  const { error } = await args.supabase
+  const { data, error } = await args.supabase
     .from("game_sessions")
     .update({
       status: "paused",
@@ -120,8 +120,12 @@ export async function persistRecessPause(
       connected_player_names: args.connectedPlayerNames ?? [],
       last_activity: now
     })
-    .eq("id", args.sessionId);
+    .eq("id", args.sessionId)
+    .in("status", ["waiting", "playing", "paused"])
+    .select("id")
+    .maybeSingle();
   if (error) throw error;
+  if (!data) throw new Error("SESSION_COMPLETED");
 }
 
 export const persistGamePaused = persistRecessPause;
@@ -136,9 +140,9 @@ export interface PersistGameResumedArgs {
 
 export async function persistGameResumed(
   args: PersistGameResumedArgs
-): Promise<void> {
+): Promise<boolean> {
   const now = args.now ?? new Date().toISOString();
-  const { error } = await args.supabase
+  const { data, error } = await args.supabase
     .from("game_sessions")
     .update({
       status: "playing",
@@ -146,8 +150,12 @@ export async function persistGameResumed(
       connected_player_names: args.connectedPlayerNames,
       last_activity: now
     })
-    .eq("id", args.sessionId);
+    .eq("id", args.sessionId)
+    .eq("status", "paused")
+    .select("id")
+    .maybeSingle();
   if (error) throw error;
+  return data !== null;
 }
 
 export async function persistAdmissionHeartbeat(

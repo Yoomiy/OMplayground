@@ -4,6 +4,7 @@ import {
   persistAdmissionHeartbeat,
   persistGameEnded,
   persistGameRematch,
+  persistGameResumed,
   persistGameStopped,
   persistRecessPause
 } from "./lifecycle";
@@ -19,16 +20,21 @@ function makeMockSupabase() {
   const builder: {
     eq: jest.Mock;
     in: jest.Mock;
+    select: jest.Mock;
+    maybeSingle: jest.Mock;
     then: (
       resolve: (v: { data: null; error: null }) => void
     ) => void;
   } = {
     eq: jest.fn(),
     in: jest.fn(),
+    select: jest.fn(),
+    maybeSingle: jest.fn().mockResolvedValue({ data: { id: "saved-session" }, error: null }),
     then: (resolve) => resolve({ data: null, error: null })
   };
   builder.eq.mockReturnValue(builder);
   builder.in.mockReturnValue(builder);
+  builder.select.mockReturnValue(builder);
   const update = jest.fn().mockReturnValue(builder);
   const from = jest.fn().mockReturnValue({ update });
   const rpc = jest.fn().mockResolvedValue({ error: null });
@@ -40,6 +46,7 @@ function makeMockSupabase() {
     update,
     eq: builder.eq,
     in: builder.in,
+    maybeSingle: builder.maybeSingle,
     rpc
   };
 }
@@ -194,6 +201,33 @@ describe("persistRecessPause", () => {
     expect(payload.game_state).toEqual(snapshot);
     expect(payload.last_activity).toBe("2026-04-21T10:30:00.000Z");
     expect(m.eq).toHaveBeenCalledWith("id", "sess-recess");
+    expect(m.in).toHaveBeenCalledWith("status", ["waiting", "playing", "paused"]);
+  });
+
+  it("fails a stale pause after the session has completed", async () => {
+    const m = makeMockSupabase();
+    m.maybeSingle.mockResolvedValue({ data: null, error: null });
+    await expect(persistRecessPause({
+      supabase: m.supabase,
+      sessionId: "expired",
+      gameState: { board: ["X"] }
+    })).rejects.toThrow("SESSION_COMPLETED");
+  });
+});
+
+describe("persistGameResumed", () => {
+  it.each([true, false])("reports whether the paused row was resumed (%s)", async (updated) => {
+    const m = makeMockSupabase();
+    m.maybeSingle.mockResolvedValue({ data: updated ? { id: "room" } : null, error: null });
+    await expect(persistGameResumed({
+      supabase: m.supabase,
+      sessionId: "room",
+      connectedPlayerIds: ["host"],
+      connectedPlayerNames: ["Host"]
+    })).resolves.toBe(updated);
+
+    expect(m.eq).toHaveBeenCalledWith("id", "room");
+    expect(m.eq).toHaveBeenCalledWith("status", "paused");
   });
 });
 

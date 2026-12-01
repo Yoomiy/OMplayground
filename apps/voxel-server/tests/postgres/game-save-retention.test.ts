@@ -7,7 +7,15 @@ import { json, literal, PostgresTestDatabase } from "../helpers/postgres.ts";
 const db = new PostgresTestDatabase();
 after(() => db.close());
 db.installSessionControls();
-db.exec(`ALTER TABLE public.game_sessions ADD COLUMN classroom_id uuid, ADD COLUMN game_state jsonb`);
+db.exec(`ALTER TABLE public.game_sessions
+    ADD COLUMN classroom_id uuid, ADD COLUMN game_state jsonb,
+    ADD COLUMN connected_observer_ids uuid[] NOT NULL DEFAULT '{}';
+  GRANT UPDATE ON public.game_sessions TO service_role;
+  CREATE TABLE public.player_game_claims (
+    user_id uuid PRIMARY KEY,
+    session_id uuid NOT NULL REFERENCES public.game_sessions(id),
+    expires_at timestamptz NOT NULL
+  );`);
 
 const snapshot = { status: "won", winner: "X", board: ["X"] };
 const pausedSessionAtAge = (hours: number, classroomId: string | null = null) => {
@@ -123,6 +131,67 @@ test("admin expiry shares the pause deadline and starts the completed-save clock
   cleanup();
   assert.equal(session(expiredPause).game_state, null);
   assert.equal(session(expiredPause).game_result.winner, "X");
+});
+
+test("the sweep closes abandoned lobbies and keeps recent or actively leased rooms", () => {
+  const oldLobby = (payload: object | null = null) => {
+    const id = db.session();
+    db.exec(`UPDATE public.game_sessions SET last_activity=now()-interval '25 hours',
+      game_state=${payload ? json(payload) : "NULL"} WHERE id=${literal(id)}`);
+    return id;
+  };
+  const expiredCheckpoint = { wobble: true, leaseUntil: 0, checkpoint: { data: { results: [] } } };
+  const abandoned = oldLobby(expiredCheckpoint);
+  const actionLease = oldLobby({ wobble: true, leaseUntil: Date.now() + 60_000 });
+  const boardClaim = oldLobby();
+  const voxelLease = oldLobby();
+  const recent = db.session();
+  const activeGame = oldLobby();
+  db.rpc("voxel_acquire_room", { p_session: voxelLease, p_owner: randomUUID() });
+  db.exec(`INSERT INTO public.player_game_claims VALUES
+    (${literal(randomUUID())}, ${literal(boardClaim)}, now()+interval '1 minute'),
+    (${literal(randomUUID())}, ${literal(abandoned)}, now()-interval '1 minute');
+    UPDATE public.game_sessions SET connected_player_ids=ARRAY[${literal(randomUUID())}::uuid],
+      connected_player_names=ARRAY['Disconnected'] WHERE id=${literal(abandoned)};
+    UPDATE public.game_sessions SET status='playing' WHERE id=${literal(activeGame)};`);
+
+  cleanup();
+  assert.equal(session(abandoned).status, "completed");
+  assert.equal(session(abandoned).is_open, false);
+  assert.deepEqual(session(abandoned).connected_player_ids, []);
+  assert.deepEqual(session(abandoned).game_state, expiredCheckpoint);
+  for (const lobby of [actionLease, boardClaim, voxelLease, recent]) {
+    assert.equal(session(lobby).status, "waiting");
+  }
+  assert.equal(session(activeGame).status, "playing");
+  db.exec(`UPDATE public.game_sessions SET ended_at=now()-interval '25 hours' WHERE id=${literal(abandoned)}`);
+  cleanup();
+  assert.equal(session(abandoned).game_state, null);
+});
+
+test("cleanup and board resume respect whichever transition gets the row first", async () => {
+  const resume = (room: string) => `UPDATE public.game_sessions SET status='playing', last_activity=now()
+    WHERE id=${literal(room)} AND status='paused' RETURNING id`;
+
+  const expiresFirst = pausedSessionAtAge(721);
+  const expiryBarrier = 32060;
+  const expiry = db.execAsync(`BEGIN; SELECT public.cleanup_game_saves();
+    SELECT pg_advisory_lock(${expiryBarrier}); SELECT pg_sleep(0.4); COMMIT;`);
+  await db.waitForAdvisory(expiryBarrier);
+  const lateResume = db.execAsync(resume(expiresFirst), "service_role");
+  await expiry;
+  assert.equal(await lateResume, "");
+  assert.equal(session(expiresFirst).status, "completed");
+  assert.deepEqual(session(expiresFirst).game_state, snapshot);
+
+  const resumesFirst = pausedSessionAtAge(721);
+  const resumeBarrier = 32061;
+  const earlyResume = db.execAsync(`BEGIN; ${resume(resumesFirst)};
+    SELECT pg_advisory_lock(${resumeBarrier}); SELECT pg_sleep(0.4); COMMIT;`);
+  await db.waitForAdvisory(resumeBarrier);
+  cleanup();
+  await earlyResume;
+  assert.equal(session(resumesFirst).status, "playing");
 });
 
 test("the Voxel collector releases completed checkpoints and preserves chat and live leases", () => {
