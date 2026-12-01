@@ -7,16 +7,9 @@ import type { SupabaseClient } from "@supabase/supabase-js";
  * for these two hot paths directly.
  */
 
-export interface MinimalSession {
-  player_ids: string[];
-  player_names: string[];
-  status: "waiting" | "playing" | "paused" | "completed";
-}
-
 export interface PersistJoinArgs {
   supabase: SupabaseClient;
   sessionId: string;
-  session: MinimalSession;
   userId: string;
   displayName: string;
   connectedPlayerIds?: string[];
@@ -33,57 +26,17 @@ export interface PersistJoinArgs {
 export async function persistPlayerJoin(
   args: PersistJoinArgs
 ): Promise<boolean> {
-  const {
-    supabase,
-    sessionId,
-    session,
-    userId,
-    displayName,
-      connectedPlayerIds = [],
-      connectedPlayerNames = [],
-    roomStatusIsIdle,
-    peakPlayerCount
-  } = args;
-  if (session.player_ids.includes(userId)) {
-    const { error } = await supabase
-      .from("game_sessions")
-      .update({
-        // Returning roster members can be the pair that finally starts the room.
-        // Preserve the existing single-host invitation lobby and paused-resume policy.
-        ...(session.status === "waiting" && !roomStatusIsIdle && connectedPlayerIds.length > 1
-          ? { status: "playing" }
-          : {}),
-        connected_player_ids: connectedPlayerIds,
-        connected_player_names: connectedPlayerNames,
-        last_activity: new Date().toISOString(),
-        ...(peakPlayerCount !== undefined ? { peak_player_count: peakPlayerCount } : {})
-      })
-      .eq("id", sessionId);
-    if (error) throw error;
-    return false;
-  }
-  const nextPlayerIds = Array.from(new Set([...session.player_ids, userId]));
-  const nextPlayerNames = [...session.player_names, displayName];
-  const nextStatus =
-    session.status === "completed"
-      ? "completed"
-      : roomStatusIsIdle
-        ? session.status
-        : "playing";
-  const { error } = await supabase
-    .from("game_sessions")
-    .update({
-      player_ids: nextPlayerIds,
-      player_names: nextPlayerNames,
-      connected_player_ids: connectedPlayerIds,
-      connected_player_names: connectedPlayerNames,
-      status: nextStatus,
-      last_activity: new Date().toISOString(),
-      ...(peakPlayerCount !== undefined ? { peak_player_count: peakPlayerCount } : {})
-    })
-    .eq("id", sessionId);
+  const { data, error } = await args.supabase.rpc("persist_board_player_join", {
+    p_session_id: args.sessionId,
+    p_user_id: args.userId,
+    p_display_name: args.displayName,
+    p_connected_player_ids: args.connectedPlayerIds ?? [],
+    p_connected_player_names: args.connectedPlayerNames ?? [],
+    p_room_idle: args.roomStatusIsIdle,
+    p_peak_player_count: args.peakPlayerCount ?? null
+  });
   if (error) throw error;
-  return true;
+  return data === true;
 }
 
 /**

@@ -167,12 +167,17 @@ export function HomePage() {
     });
   }, [openGameIdFilter, openGameScope, openGames, profile?.grade]);
 
+  const roomPicker = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = roomPicker.current;
+    if (pendingGame && dialog && !dialog.open) dialog.showModal();
+  }, [pendingGame]);
+
   async function createSession(gameId: string, isOpen: boolean) {
     if (!user || !profile) return;
     setBusyGameId(gameId);
     setErr(null);
     try {
-      const code = crypto.randomUUID().replace(/-/g, "").slice(0, 12);
       const { data, error } = await supabase
         .from("game_sessions")
         .insert({
@@ -183,7 +188,6 @@ export function HomePage() {
           player_names: [profile.full_name],
           status: "waiting",
           is_open: isOpen,
-          invitation_code: code,
           gender: profile.gender,
           host_grade: profile.grade
         })
@@ -195,11 +199,9 @@ export function HomePage() {
         return;
       }
       if (!isOpen) {
-        const inviteUrl = `${window.location.origin}/join/${code}`;
-        try {
-          await navigator.clipboard.writeText(inviteUrl);
-        } catch {
-          setErr(`לא הצלחנו להעתיק. קישור הזמנה: ${inviteUrl}`);
+        const { data: code } = await supabase.rpc("get_game_invite_code", { p_session_id: data.id });
+        if (typeof code === "string") {
+          await navigator.clipboard?.writeText(`${window.location.origin}/join/${encodeURIComponent(code)}`).catch(() => {});
         }
       }
       navigate(`/play/${data.id}${isTeacher ? "?mode=player" : ""}`);
@@ -701,13 +703,13 @@ export function HomePage() {
       </div>
 
       {pendingGame ? (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-md"
-          role="dialog"
-          aria-modal="true"
+        <dialog
+          ref={roomPicker}
+          className="m-auto w-[calc(100%-2rem)] max-h-[calc(100dvh-2rem)] max-w-md overflow-y-auto rounded-3xl bg-transparent p-0 backdrop:bg-black/60 backdrop:backdrop-blur-md"
           aria-label="בחירת סוג חדר"
+          onClose={() => setPendingGame(null)}
           onClick={(event) => {
-            if (event.target === event.currentTarget) setPendingGame(null);
+            if (event.target === event.currentTarget) event.currentTarget.close();
           }}
         >
           <div className="w-full max-w-md rounded-3xl border border-slate-200 dark:border-white/15 bg-white/95 dark:bg-slate-900/90 p-6 shadow-2xl backdrop-blur-xl text-right animate-scale-up">
@@ -723,7 +725,7 @@ export function HomePage() {
                 disabled={busyGameId !== null}
                 onClick={() => {
                   void createSession(pendingGame.id, true);
-                  setPendingGame(null);
+                  roomPicker.current?.close();
                 }}
               >
                 🚪 חדר פתוח (כולם יכולים להצטרף!)
@@ -734,7 +736,7 @@ export function HomePage() {
                 disabled={busyGameId !== null}
                 onClick={() => {
                   void createSession(pendingGame.id, false);
-                  setPendingGame(null);
+                  roomPicker.current?.close();
                 }}
               >
                 🔒 חדר פרטי (עם קישור הזמנה בלבד)
@@ -742,13 +744,13 @@ export function HomePage() {
               <button
                 type="button"
                 className="w-full rounded-2xl bg-transparent py-2.5 text-sm font-black text-slate-500 dark:text-white/50 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/5 transition-all duration-200"
-                onClick={() => setPendingGame(null)}
+                onClick={() => roomPicker.current?.close()}
               >
                 ביטול
               </button>
             </div>
           </div>
-        </div>
+        </dialog>
       ) : null}
     </KidDesktopShell>
   );

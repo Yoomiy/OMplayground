@@ -9,7 +9,7 @@ import * as colyseus from '@colyseus/core';
 import wsTransport from '@colyseus/ws-transport';
 import { Client, type Room } from 'colyseus.js';
 import { createPlatformService } from '../server/src/platform/service.js';
-import { RoomCheckpoints } from '../server/src/platform/checkpoint.js';
+import { PAUSED_RETENTION_MS, RoomCheckpoints } from '../server/src/platform/checkpoint.js';
 import { PlatformGateway } from '../server/src/platform/gateway.js';
 import { PlaygroundRoom } from '../server/src/platform/playground-room.js';
 import { configurePlatformLogger } from '../server/src/platform/logging.js';
@@ -704,7 +704,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><BrowserRouter><
   assert.ok(recessSave.progress.blueScore >= 2);
   assert.ok(recessSave.progress.orangeScore >= 1);
   assert.ok(recessSave.progress.regulationStepsRemaining > 0 && recessSave.progress.regulationStepsRemaining <= 4321);
-  assert.ok(Math.abs(recessSave.expiresAt - Date.parse(sessions.get(recessSession)!.last_activity!) - 24 * 60 * 60_000) < 10);
+  assert.ok(Math.abs(recessSave.expiresAt - Date.parse(sessions.get(recessSession)!.last_activity!) - PAUSED_RETENTION_MS) < 10);
   assert.equal(recessState.botCount, 2);
   assert.equal((await launch(recessSession, 1)).data.code, 'RECESS_DENIED');
   assert.equal((await launch(recessSession, 2)).data.code, 'RECESS_DENIED');
@@ -777,10 +777,10 @@ createRoot(document.getElementById('root')!).render(<StrictMode><BrowserRouter><
   // A dead process cannot clear its connection roster. The recovery timer must
   // make private matches discoverable without any player launching them first.
   const crashedSession = newSession(80, false);
-  const crashedCheckpoint = { ...recessSave, sessionId: crashedSession, hostUserId: uid(10),
+  const crashedCheckpoint = { ...recessSave, version: 1 as const, sessionId: crashedSession, hostUserId: uid(10),
     seats: recessSave.seats.map(seat => ({ ...seat, human: seat.human
       ? { ...seat.human, userId: seat.human.userId === uid(1) ? uid(10) : uid(11) } : null })),
-    pending: [], expiresAt: Date.now() + 24 * 60 * 60_000 - 60_000 };
+    pending: [], expiresAt: Date.now() - 60_000 };
   Object.assign(sessions.get(crashedSession)!, { status: 'playing', host_id: uid(10), player_ids: [uid(10), uid(11)],
     player_names: [names(10), names(11)], connected_player_ids: [uid(10), uid(11)], connected_player_names: [names(10), names(11)],
     game_state: { rocket: true, version: 1, allocationId: 'dead-process', leaseUntil: Date.now() - 1,

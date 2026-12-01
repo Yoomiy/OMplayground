@@ -10,7 +10,6 @@ import { KidDesktopShell } from "@/components/KidDesktopShell";
 import { supabase } from "@/lib/supabase";
 import { useProfile } from "@/hooks/useProfile";
 import { useIsAdmin } from "@/hooks/useIsAdmin";
-import { classroomDrawingRoomCode } from "@/lib/drawingSessionScope";
 
 function PlayPage() {
   const { sessionId } = useParams();
@@ -20,28 +19,27 @@ function PlayPage() {
   const [gameName, setGameName] = useState<string>("");
   const [gameUrl, setGameUrl] = useState<string | null>(null);
   const [classroomRoomCode, setClassroomRoomCode] = useState<string | null>(null);
-  const [sessionResolved, setSessionResolved] = useState(false);
+  const [resolvedSessionId, setResolvedSessionId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState("");
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (!sessionId) return;
     let cancelled = false;
-    setSessionResolved(false);
+    setResolvedSessionId(null);
     setLoadError("");
     setClassroomRoomCode(null);
     void (async () => {
       try {
         const { data, error } = await supabase
           .from("game_sessions")
-          .select("invitation_code, games ( name_he, game_url )")
+          .select("classroom_sessions ( room_code ), games ( name_he, game_url )")
           .eq("id", sessionId)
           .maybeSingle();
         if (error) throw error;
         if (cancelled) return;
-        setClassroomRoomCode(
-          classroomDrawingRoomCode((data as { invitation_code?: unknown } | null)?.invitation_code),
-        );
+        const classroom = data?.classroom_sessions as { room_code?: string } | null;
+        setClassroomRoomCode(classroom?.room_code ?? null);
         const games = (
           data as {
             games?: { name_he?: string; game_url?: string } | null;
@@ -70,11 +68,11 @@ function PlayPage() {
         }
         if (cancelled) return;
         setGameUrl(url);
-        setSessionResolved(true);
+        setResolvedSessionId(sessionId);
       } catch {
         if (!cancelled) {
           setLoadError("לא ניתן לטעון את החדר כרגע. אפשר לנסות שוב");
-          setSessionResolved(true);
+          setResolvedSessionId(sessionId);
         }
       }
     })();
@@ -103,7 +101,7 @@ function PlayPage() {
     );
   }
 
-  if (!sessionResolved) {
+  if (resolvedSessionId !== sessionId) {
     return (
       <p className="p-6 text-center text-sm font-bold text-slate-600 dark:text-white/60">
         טוען חדר…
@@ -170,7 +168,7 @@ function PlayPage() {
       }
       contentClassName="min-h-[calc(100vh-136px)]"
     >
-      <GameSessionContainer sessionId={sessionId} />
+      <GameSessionContainer key={sessionId} sessionId={sessionId} />
     </KidDesktopShell>
   );
 }

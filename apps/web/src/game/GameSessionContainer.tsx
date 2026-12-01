@@ -1,7 +1,8 @@
+import { RecessEndedContext } from "@/components/Protected";
 import { watchRoomSession } from "@/lib/roomSessionSnapshot";
 import { useAuth } from "@/hooks/useAuth";
 import { rematchEndMessage, type RematchClosure } from "@/lib/rematchPresentation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { io, type Socket } from "socket.io-client";
 import { supabase } from "@/lib/supabase";
@@ -88,21 +89,15 @@ function gameServerUrl(): string {
 }
 
 function connectErrorLabel(err: Error): string {
-  const raw = err.message;
-  if (raw === "xhr poll error" || raw === "websocket error") {
-    return "לא ניתן להתחבר לשרת המשחק — הפעל אותו מקומית (npm run dev:server, פורט 8080) או הגדר VITE_GAME_SERVER_URL.";
-  }
-  switch (raw) {
+  switch (err.message) {
     case "UNAUTHORIZED":
-      return "לא מאומת — נסה להתחבר מחדש.";
+      return "לא ניתן לאמת את החיבור לחדר כרגע.";
     case "FORBIDDEN":
       return "אין הרשאה לשחק (פרופיל לא נמצא או לא פעיל).";
-    case "RECESS_DENIED":
-      return "מחוץ לזמן ההפסקה — לא ניתן לשחק כרגע.";
     case "SERVER_CONFIG":
-      return "שרת המשחק לא מוגדר (בדוק משתני Supabase בשרת).";
+      return "שרת המשחק אינו זמין כרגע.";
     default:
-      return `שגיאת חיבור לשרת המשחק: ${raw}`;
+      return "החיבור לחדר נכשל. אפשר לנסות שוב.";
   }
 }
 
@@ -126,7 +121,8 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
   const isStaffObserver = isStaff && participationMode !== "player";
   const isChildSpectator = !isStaff && participationMode === "spectator";
   const socketRef = useRef<Socket | null>(null);
-  const recessEndedRef = useRef(false);
+  const closeRecess = useContext(RecessEndedContext);
+  const [canRetryConnection, setCanRetryConnection] = useState(false);
   const [gameKey, setGameKey] = useState<string | null>(null);
   const [gameState, setGameState] = useState<unknown>(null);
   const [status, setStatus] = useState<string>("מתחבר…");
@@ -143,7 +139,6 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
   const [endOverlay, setEndOverlay] = useState<EndOverlay | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [roomIsOpen, setRoomIsOpen] = useState<boolean | null>(null);
-  const [invitationCode, setInvitationCode] = useState<string | null>(null);
   const [updatingVisibility, setUpdatingVisibility] = useState(false);
   const [inviteFallbackLink, setInviteFallbackLink] = useState<string | null>(null);
   const [drawingSync, setDrawingSync] = useState<{ update: string; token: string } | null>(null);
@@ -151,53 +146,61 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
   useEffect(() => {
     let cancelled = false;
     setParticipationMode("joining");
+    const onReconnectFailed = () => {
+      setCanRetryConnection(true);
+      setStatus("לא הצלחנו להתחבר מחדש לחדר.");
+    };
 
     void (async () => {
-      const { data } = await supabase.auth.getSession();
-      const token = data.session?.access_token;
-      if (!token) {
-        reportTelemetry(
-          {
-            level: "warn",
-            message: "Game session socket setup without auth token",
-            sessionId,
-            context: { appArea: "game-session" }
-          },
-          "game-server"
-        );
-        setStatus("אין סשן — התחבר מחדש.");
-        return;
-      }
-      if (cancelled) return;
-      setMyUserId(data.session?.user.id ?? null);
-
       const { getCorrelationId } = await import("@/utils/correlation");
+      if (cancelled) return;
+
       const s = io(gameServerUrl(), {
-        auth: { token, correlationId: getCorrelationId() },
+        auth: (callback) => {
+          void supabase.auth.getSession().then(({ data }) => {
+            if (cancelled) return;
+            setMyUserId(data.session?.user.id ?? null);
+            callback({ token: data.session?.access_token, correlationId: getCorrelationId() });
+          }).catch(() => {
+            if (!cancelled) callback({ correlationId: getCorrelationId() });
+          });
+        },
         reconnectionAttempts: 2,
         reconnectionDelay: 1500
       });
       socketRef.current = s;
-      s.on("disconnect", () => { if (!cancelled) { setParticipationMode("joining"); setStatus("החיבור לחדר נותק. מנסים להתחבר מחדש…"); } });
+      s.on("disconnect", () => {
+        setParticipationMode("joining");
+        setCanRetryConnection(!s.active);
+        setStatus(s.active ? "החיבור לחדר נותק. מנסים להתחבר מחדש…" : "החיבור לחדר נותק.");
+      });
+      s.io.on("reconnect_failed", onReconnectFailed);
 
       s.on("connect", () => {
         setDrawingSync(null);
         setParticipationMode("joining");
-        setStatus("מחובר");
-        s.emit(
+        setCanRetryConnection(false);
+        setStatus("מצטרפים לחדר…");
+        s.timeout(12_000).emit(
           "JOIN_ROOM",
           {
             sessionId,
             participationMode: requestedParticipationMode,
             ...(inviteCode ? { invitationCode: inviteCode } : {})
           },
-          (ack: {
+          (error: Error | null, ack?: {
             ok?: boolean;
             spectator?: boolean;
             fallbackReason?: "ROOM_FULL";
             error?: { code?: string; message?: string };
           }) => {
-            if (!ack?.ok) {
+            if (cancelled || !s.connected) return;
+            if (ack?.error?.code === "RECESS_DENIED") {
+              closeRecess();
+              return;
+            }
+            if (error || !ack?.ok) {
+              setCanRetryConnection(true);
               reportTelemetry(
                 {
                   level: "warn",
@@ -211,9 +214,10 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
                 },
                 "game-server"
               );
-              setStatus(ack?.error?.message ?? "הצטרפות לחדר נכשלה");
+              setStatus(ack?.error?.message ?? "ההצטרפות לחדר נכשלה. אפשר לנסות שוב.");
               return;
             }
+            setStatus("מחובר");
             setParticipationMode(ack?.spectator ? "spectator" : "player");
             if (ack?.fallbackReason === "ROOM_FULL") {
               setToast("החדר מלא — הצטרפת במצב צפייה וניהול");
@@ -296,9 +300,8 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
             window.dispatchEvent(new Event("playground-access-changed"));
             return;
           case "RECESS_ENDED":
+            closeRecess();
             window.dispatchEvent(new Event("playground-access-changed"));
-            recessEndedRef.current = true;
-            setToast("ההפסקה הסתיימה");
             return;
           case "ROOM_FULL":
             setToast("החדר מלא — אפשר להפוך אותו לפרטי דרך ניהול החדר");
@@ -330,12 +333,6 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
         setDrawingSync({ update: payload.yjsUpdate, token: payload.syncToken });
       });
 
-      s.on("disconnect", () => {
-        if (recessEndedRef.current) {
-          navigate("/login", { replace: true });
-        }
-      });
-
       s.on("connect_error", (err: Error) => {
         reportTelemetry(
           {
@@ -346,23 +343,39 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
           },
           "game-server"
         );
+        if (err.message === "RECESS_DENIED") {
+          closeRecess();
+          return;
+        }
+        setCanRetryConnection(!s.active);
         setStatus(connectErrorLabel(err));
       });
     })();
 
     return () => {
       cancelled = true;
-      socketRef.current?.disconnect();
+      const socket = socketRef.current;
+      socket?.io.off("reconnect_failed", onReconnectFailed);
+      socket?.removeAllListeners();
+      socket?.disconnect();
       socketRef.current = null;
     };
-  }, [sessionId, inviteCode, navigate, requestedParticipationMode]);
+  }, [sessionId, inviteCode, closeRecess, requestedParticipationMode]);
+
+  function retryConnection() {
+    const socket = socketRef.current;
+    if (!socket) return;
+    socket.disconnect();
+    setCanRetryConnection(false);
+    setStatus("מנסים להתחבר מחדש…");
+    socket.connect();
+  }
 
   useEffect(() => {
     if (!user?.id) return;
     return watchRoomSession(user.id, sessionId, (snapshot) => {
       if (!snapshot) return;
       setRoomIsOpen(snapshot.is_open);
-      setInvitationCode(snapshot.invitation_code);
     });
   }, [sessionId, user?.id]);
 
@@ -483,8 +496,12 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
   }, [hostId, myUserId, roomIsOpen, sessionId]);
 
   const copyInviteLink = useCallback(async () => {
-    if (!invitationCode) return;
-    const inviteUrl = `${window.location.origin}/join/${invitationCode}`;
+    const { data, error } = await supabase.rpc("get_game_invite_code", { p_session_id: sessionId });
+    if (error || typeof data !== "string") {
+      setToast("לא ניתן לקבל קישור הזמנה כרגע");
+      return;
+    }
+    const inviteUrl = `${window.location.origin}/join/${encodeURIComponent(data)}`;
     try {
       await navigator.clipboard.writeText(inviteUrl);
       setInviteFallbackLink(null);
@@ -493,7 +510,7 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
       setInviteFallbackLink(inviteUrl);
       setToast("אי אפשר להעתיק אוטומטית בדפדפן הזה");
     }
-  }, [invitationCode]);
+  }, [sessionId]);
 
   const requestVoiceToken = useCallback(() => {
     return new Promise<{ token: string; serverUrl: string }>((resolve, reject) => {
@@ -645,8 +662,17 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
     );
   }, [endOverlay, gameState, players, roster]);
 
+  const retryButton = canRetryConnection && (
+    <button type="button" className="min-h-10 rounded-lg border px-3 py-1 text-sm font-bold" onClick={retryConnection}>
+      התחברות מחדש
+    </button>
+  );
+
   if (!gameState || !gameKey) {
-    return <p className="text-sm text-slate-500 dark:text-white/50">{status}</p>;
+    return <div className="flex flex-wrap items-center gap-3">
+      <p role="status" className="text-sm text-slate-600 dark:text-white/70">{status}</p>
+      {retryButton}
+    </div>;
   }
 
   const iAmHost =
@@ -687,8 +713,9 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
                   : isChildSpectator
                     ? "צפייה בלבד · "
                     : ""}
-              {status}
+              <span role="status">{status}</span>
             </p>
+            {retryButton}
             {toast ? (
               <div role="status" className="rounded-xl border border-amber-300 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/10 px-3 py-2 text-sm font-bold text-amber-800 dark:text-amber-200">
                 {toast}
@@ -886,7 +913,7 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
                   <button type="button" className="rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 px-3 py-2 text-sm font-bold text-slate-700 dark:text-white/70 hover:bg-slate-100 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white disabled:opacity-50 transition duration-200 shadow-sm" disabled={updatingVisibility || roomIsOpen === null} onClick={() => void toggleRoomVisibility()}>
                     {updatingVisibility ? "מעדכן…" : roomIsOpen ? "הפוך לפרטי" : "הפוך לפתוח"}
                   </button>
-                  <button type="button" className="rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50 dark:bg-indigo-500/10 px-3 py-2 text-sm font-bold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 disabled:opacity-50 transition duration-200 shadow-sm" disabled={!invitationCode} onClick={() => void copyInviteLink()}>
+                  <button type="button" className="rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50 dark:bg-indigo-500/10 px-3 py-2 text-sm font-bold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 disabled:opacity-50 transition duration-200 shadow-sm" onClick={() => void copyInviteLink()}>
                     העתק הזמנה
                   </button>
                 </div>

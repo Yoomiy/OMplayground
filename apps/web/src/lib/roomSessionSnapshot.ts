@@ -1,7 +1,7 @@
 import { supabase } from "./supabase";
 import { createRealtimeRefresh, legacyPolling } from "./realtimeRefresh";
 
-type RoomSessionSnapshot = { status: string; is_open: boolean; invitation_code: string } | null;
+type RoomSessionSnapshot = { status: string; is_open: boolean } | null;
 type Listener = (data: RoomSessionSnapshot) => void;
 
 const subscriptions = new Map<string, { subscribe: (listener: Listener) => () => void }>();
@@ -18,15 +18,14 @@ export function watchRoomSession(userId: string, sessionId: string, listener: Li
 
   const publish = (snapshot: RoomSessionSnapshot) => {
     if (latest === snapshot || (latest && snapshot &&
-        latest.status === snapshot.status && latest.is_open === snapshot.is_open &&
-        latest.invitation_code === snapshot.invitation_code)) return;
+        latest.status === snapshot.status && latest.is_open === snapshot.is_open)) return;
     latest = snapshot;
     for (const receive of listeners) receive(snapshot);
   };
   const recovery = createRealtimeRefresh("room-status", async () => {
     const version = revision;
     const { data, error } = await supabase.from("game_sessions")
-      .select("status,is_open,invitation_code").eq("id", sessionId)
+      .select("status,is_open").eq("id", sessionId)
       .abortSignal(AbortSignal.timeout(8000)).maybeSingle();
     if (error) return false;
     if (!disposed && revision === version) publish(data);
@@ -43,12 +42,12 @@ export function watchRoomSession(userId: string, sessionId: string, listener: Li
           return;
         }
         const row = payload.new as Partial<NonNullable<RoomSessionSnapshot>>;
-        if (typeof row.status !== "string" || typeof row.is_open !== "boolean" || typeof row.invitation_code !== "string") {
+        if (typeof row.status !== "string" || typeof row.is_open !== "boolean") {
           recovery.refresh();
           return;
         }
         revision++;
-        publish({ status: row.status, is_open: row.is_open, invitation_code: row.invitation_code });
+        publish({ status: row.status, is_open: row.is_open });
       })
     );
   const timer = legacyPolling("home") ? window.setInterval(recovery.snapshot, 3000) : undefined;

@@ -72,7 +72,7 @@ export function WobbleSessionContainer({ sessionId, backHref = '/home', backLabe
       <Button size="sm" className={secondary} asChild><Link to={backHref}>{backLabel}</Link></Button>
       <h1 className="ml-auto font-black" dir="ltr">Wobble Rush</h1>
       <Button size="sm" className={secondary} aria-expanded={roster} onClick={() => openPanel('roster')}><Users size={16} />שחקנים ({players.length}/8)</Button>
-      <Button size="sm" className={secondary} onClick={() => void game.copyInvite()}>{game.copied ? 'ההזמנה הועתקה' : 'הזמנת חברים'}</Button>
+      {view?.canControl && view.selfUserId === view.hostUserId && <Button size="sm" className={secondary} onClick={() => void game.copyInvite()}>{game.copied ? 'ההזמנה הועתקה' : 'הזמנת חברים'}</Button>}
       <Button size="sm" className={secondary} aria-expanded={social} onClick={() => openPanel('social')}><MessageCircle size={16} />צ׳אט וקול</Button>
       <label className="flex items-center gap-2 text-xs font-bold">איכות תצוגה<select aria-label="איכות תצוגה" className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-sm dark:border-white/15 dark:bg-slate-900" value={graphicsQuality} onChange={event => {
         if (!isGraphicsQuality(event.target.value)) return;
@@ -85,6 +85,16 @@ export function WobbleSessionContainer({ sessionId, backHref = '/home', backLabe
         <Button size="sm" className={danger} onClick={() => { if (window.confirm('לסיים את המפגש לכולם?')) game.control({ action: 'end' }); }}><Square size={16} />סיום</Button>
       </>}
     </header>
+    {view?.selfUserId === view?.hostUserId && game.inviteLink && (
+      <input
+        aria-label="קישור הזמנה לחדר"
+        className="w-full rounded-lg border px-3 py-2 text-sm dark:border-white/20 dark:bg-slate-900"
+        dir="ltr"
+        readOnly
+        value={game.inviteLink}
+        onFocus={event => event.currentTarget.select()}
+      />
+    )}
     {(fullscreenError || game.status) && <p className="px-3 text-sm text-slate-600 dark:text-white/70" role="status">{fullscreenError ?? game.status}</p>}
     <div className="relative flex min-h-0 flex-1 gap-3">
       <main className="relative min-h-0 min-w-0 flex-1 overflow-hidden rounded-2xl border border-slate-200 bg-slate-100 dark:border-white/10 dark:bg-black">
