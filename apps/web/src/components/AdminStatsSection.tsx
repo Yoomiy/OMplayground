@@ -5,6 +5,70 @@ import {
   type FederatedStats
 } from "@/lib/adminStats";
 
+const statsPeriods = {
+  "30m": { label: "30 הדקות האחרונות", minutes: 30 },
+  "1h": { label: "השעה האחרונה", minutes: 60 },
+  "6h": { label: "6 השעות האחרונות", minutes: 6 * 60 },
+  "24h": { label: "24 השעות האחרונות", minutes: 24 * 60 },
+  week: { label: "7 הימים האחרונים", minutes: 7 * 24 * 60 },
+  month: { label: "30 הימים האחרונים", minutes: 30 * 24 * 60 },
+  all: { label: "כל התקופה", minutes: null }
+};
+
+type StatsPeriod = keyof typeof statsPeriods;
+
+interface LaunchStat {
+  game_url: string;
+  launch_count: number;
+  kid_profiles: { full_name: string } | null;
+}
+
+interface FpsSample {
+  session_id: string;
+  kid_profiles: { full_name: string } | null;
+  loading_avg_fps: number | null;
+  loading_sample_count: number;
+  runtime_avg_fps: number | null;
+  runtime_sample_count: number;
+  recorded_at: string;
+}
+
+interface StatsGame {
+  id: string;
+  name_he: string;
+  game_url: string;
+  is_multiplayer: boolean;
+}
+
+interface GameSessions {
+  count: number;
+  recent: {
+    id: string;
+    created_at: string;
+    player_names: string[];
+    peak_player_count: number;
+  }[];
+}
+
+const emptyGameSessions: GameSessions = { count: 0, recent: [] };
+
+async function fetchLifetimeLaunches() {
+  const launches: LaunchStat[] = [];
+  const pageSize = 1000;
+  for (let start = 0; ; start += pageSize) {
+    const { data, error } = await supabase
+      .from("game_launch_stats")
+      .select("game_url, launch_count, kid_profiles ( full_name )")
+      .order("kid_id")
+      .order("game_url")
+      .range(start, start + pageSize - 1)
+      .overrideTypes<LaunchStat[], { merge: false }>();
+    if (error) throw error;
+    launches.push(...data);
+    if (data.length < pageSize) return launches;
+  }
+}
+
 function StatCard({ label, value }: { label: string; value: string | number }) {
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-white/10 dark:bg-white/5 dark:shadow-[0_4px_12px_rgba(0,0,0,0.3)]">
@@ -19,61 +83,72 @@ export function AdminStatsSection() {
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  const [historicalLaunches, setHistoricalLaunches] = useState<any[]>([]);
-  const [historicalFps, setHistoricalFps] = useState<any[]>([]);
+  const [historicalLaunches, setHistoricalLaunches] = useState<LaunchStat[]>([]);
+  const [historicalFps, setHistoricalFps] = useState<FpsSample[]>([]);
   const [loadingHistorical, setLoadingHistorical] = useState(false);
   const [historicalErr, setHistoricalErr] = useState<string | null>(null);
-  const [gamesList, setGamesList] = useState<any[]>([]);
-  const [sessionsList, setSessionsList] = useState<any[]>([]);
-  const [selectedGame, setSelectedGame] = useState<any | null>(null);
+  const [gamesList, setGamesList] = useState<StatsGame[]>([]);
+  const [sessionsByGame, setSessionsByGame] = useState<Record<string, GameSessions>>({});
+  const [selectedGame, setSelectedGame] = useState<StatsGame | null>(null);
+  const [period, setPeriod] = useState<StatsPeriod>("all");
 
-  const refreshHistorical = useCallback(async () => {
+  const refreshHistorical = useCallback(async (range: StatsPeriod) => {
     setLoadingHistorical(true);
     setHistoricalErr(null);
     try {
-      const { data: launchData, error: launchErr } = await supabase
-        .from("game_launch_stats")
-        .select("launch_count, last_launched_at, game_url, kid_profiles ( full_name )");
+      const { minutes } = statsPeriods[range];
+      const cutoff = minutes === null ? null : new Date(Date.now() - minutes * 60_000).toISOString();
 
-      if (launchErr) throw launchErr;
-
-      const { data: fpsData, error: fpsErr } = await supabase
-        .from("minecraft_fps_stats")
+      const fpsQuery = supabase.from("minecraft_fps_stats")
         .select("session_id, loading_avg_fps, loading_sample_count, runtime_avg_fps, runtime_sample_count, recorded_at, kid_profiles ( full_name )")
         .order("recorded_at", { ascending: false })
         .limit(200);
+      if (cutoff) fpsQuery.gte("recorded_at", cutoff);
 
-      if (fpsErr) throw fpsErr;
+      const [launches, fps, catalog] = await Promise.all([
+        fetchLifetimeLaunches(),
+        fpsQuery.overrideTypes<FpsSample[], { merge: false }>(),
+        supabase.from("games").select("id, name_he, game_url, is_multiplayer").order("name_he")
+      ]);
+      if (fps.error) throw fps.error;
+      if (catalog.error) throw catalog.error;
 
-      const { data: gamesData, error: gamesErr } = await supabase
-        .from("games")
-        .select("id, name_he, game_url, is_multiplayer, is_active")
-        .order("name_he");
+      const games: StatsGame[] = catalog.data;
+      const sessions = await Promise.all(games.filter((game) => game.is_multiplayer).map(async (game) => {
+        const query = supabase.from("game_sessions")
+          .select("id, created_at, player_names, peak_player_count", { count: "exact" })
+          .eq("game_id", game.id)
+          .order("created_at", { ascending: false })
+          .limit(15);
+        if (cutoff) query.gte("created_at", cutoff);
+        const { data, count, error } = await query;
+        if (error) throw error;
+        return [game.id, { count: count ?? 0, recent: data }] as const;
+      }));
 
-      if (gamesErr) throw gamesErr;
-
-      const { data: sessionsData, error: sessionsErr } = await supabase
-        .from("game_sessions")
-        .select("id, created_at, player_names, status, peak_player_count, games ( game_url )")
-        .order("created_at", { ascending: false })
-        .limit(300);
-
-      if (sessionsErr) throw sessionsErr;
-
-      setHistoricalLaunches(launchData || []);
-      setHistoricalFps(fpsData || []);
-      setGamesList(gamesData || []);
-      setSessionsList(sessionsData || []);
-    } catch (e: any) {
-      setHistoricalErr(e.message || "לא ניתן לטעון היסטוריה מהמסד");
+      setHistoricalLaunches(launches);
+      setHistoricalFps(fps.data);
+      setGamesList(games);
+      setSessionsByGame(Object.fromEntries(sessions));
+      setPeriod(range);
+    } catch (error: unknown) {
+      const message = error && typeof error === "object" && "message" in error && typeof error.message === "string"
+        ? error.message
+        : "לא ניתן לטעון היסטוריה מהמסד";
+      setHistoricalErr(message);
     } finally {
       setLoadingHistorical(false);
     }
   }, []);
 
   useEffect(() => {
-    void refreshHistorical();
+    void refreshHistorical("all");
   }, [refreshHistorical]);
+
+  const selectedLaunches = selectedGame
+    ? historicalLaunches.filter((launch) => launch.game_url === selectedGame.game_url)
+    : [];
+  const selectedSessions = selectedGame ? sessionsByGame[selectedGame.id] ?? emptyGameSessions : emptyGameSessions;
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -259,27 +334,42 @@ export function AdminStatsSection() {
       <div className="space-y-6 text-right">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-lg font-black text-slate-900 dark:text-white">סטטיסטיקות היסטוריות מהמסד</h2>
-          <button
-            type="button"
-            disabled={loadingHistorical}
-            onClick={() => void refreshHistorical()}
-            className="rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-900 dark:border-white/10 dark:bg-white/5 dark:text-white/70 dark:hover:bg-white/10 dark:hover:text-white transition duration-200 disabled:opacity-50 shadow-sm"
-          >
-            {loadingHistorical ? "מרענן היסטוריה…" : "רענן היסטוריה"}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-white/80">
+              תקופה
+              <select
+                value={period}
+                onChange={(event) => void refreshHistorical(event.target.value as StatsPeriod)}
+                disabled={loadingHistorical}
+                className="rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-white/10 dark:bg-slate-900"
+              >
+                {Object.entries(statsPeriods).map(([value, { label }]) => (
+                  <option key={value} value={value}>{label}</option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              disabled={loadingHistorical}
+              onClick={() => void refreshHistorical(period)}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-slate-700 hover:bg-slate-50 hover:text-slate-900 dark:border-white/10 dark:bg-white/5 dark:text-white/70 dark:hover:bg-white/10 dark:hover:text-white transition duration-200 disabled:opacity-50 shadow-sm"
+            >
+              {loadingHistorical ? "מרענן היסטוריה…" : "רענן היסטוריה"}
+            </button>
+          </div>
         </div>
 
         {historicalErr ? <p className="text-sm text-rose-600 dark:text-rose-400">{historicalErr}</p> : null}
 
         {/* Game Launches Grid */}
         <div className="space-y-3">
-          <h3 className="text-sm font-black text-slate-800 dark:text-white/80">סטטיסטיקות הפעלת משחקים</h3>
+          <h3 className="text-sm font-black text-slate-800 dark:text-white/80">פעילות לפי משחק</h3>
           {gamesList.length === 0 ? (
             <p className="text-sm text-slate-500 dark:text-white/40">אין נתוני משחקים טעונים.</p>
           ) : (
             <div className="grid gap-4 grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
               {gamesList.map((game) => {
-                const total = historicalLaunches
+                const totalLaunches = historicalLaunches
                   .filter((s) => s.game_url === game.game_url)
                   .reduce((sum, item) => sum + item.launch_count, 0);
                 return (
@@ -304,11 +394,23 @@ export function AdminStatsSection() {
                       </h4>
                       <p className="text-[10px] text-slate-400 dark:text-white/40 font-mono mt-1 truncate">{game.game_url}</p>
                     </div>
-                    <div className="mt-4 pt-3 border-t border-slate-100 dark:border-white/5 flex items-center justify-between w-full">
-                      <span className="text-[11px] text-slate-500 dark:text-white/55">הפעלות:</span>
-                      <span className="text-base font-extrabold text-indigo-600 group-hover:text-indigo-700 dark:text-indigo-400 dark:group-hover:text-indigo-300 transition-colors">
-                        {total}
-                      </span>
+                    <div className="mt-4 space-y-1 border-t border-slate-100 pt-3 dark:border-white/5">
+                      {game.is_multiplayer && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] text-slate-500 dark:text-white/55">סשנים שנוצרו בתקופה:</span>
+                          <span className="text-base font-extrabold text-indigo-600 dark:text-indigo-400">
+                            {sessionsByGame[game.id]?.count ?? 0}
+                          </span>
+                        </div>
+                      )}
+                      {(!game.is_multiplayer || totalLaunches > 0) && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] text-slate-500 dark:text-white/55">הפעלות (כל התקופה):</span>
+                          <span className="text-base font-extrabold text-indigo-600 dark:text-indigo-400">
+                            {totalLaunches}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   </button>
                 );
@@ -334,7 +436,7 @@ export function AdminStatsSection() {
               <tbody className="divide-y divide-slate-100 dark:divide-white/5">
                 {historicalFps.map((row, i) => (
                   <tr key={`${row.session_id}-${i}`} className="hover:bg-slate-50 dark:hover:bg-white/5 transition-colors">
-                    <td className="px-3 py-2 font-medium text-slate-900 dark:text-white">{row.kid_profiles?.full_name ?? "—"}</td>
+                    <td className="px-3 py-2 font-medium text-slate-900 dark:text-white">{row.kid_profiles?.full_name || "—"}</td>
                     <td className="px-3 py-2 font-mono truncate max-w-[120px] text-slate-500 dark:text-white/40">{row.session_id}</td>
                     <td className="px-3 py-2 font-mono font-bold text-slate-700 dark:text-white/80">
                       {row.loading_avg_fps
@@ -372,14 +474,19 @@ export function AdminStatsSection() {
                   {selectedGame.is_multiplayer ? "רב משתתפים" : "שחקן יחיד"}
                 </span>
                 <h3 className="text-xl font-bold text-white">{selectedGame.name_he}</h3>
-                <p className="text-xs text-white/55 mt-1">
-                  סך הכל הפעלות:{" "}
-                  <span className="font-bold text-indigo-400">
-                    {historicalLaunches
-                      .filter((s) => s.game_url === selectedGame.game_url)
-                      .reduce((sum, item) => sum + item.launch_count, 0)}
-                  </span>
-                </p>
+                {selectedGame.is_multiplayer && (
+                  <p className="mt-1 text-xs text-white/55">
+                    סשנים שנוצרו בתקופה: <span className="font-bold text-indigo-400">{selectedSessions.count}</span>
+                  </p>
+                )}
+                {(!selectedGame.is_multiplayer || selectedLaunches.length > 0) && (
+                  <p className="mt-1 text-xs text-white/55">
+                    הפעלות (כל התקופה):{" "}
+                    <span className="font-bold text-indigo-400">
+                      {selectedLaunches.reduce((sum, launch) => sum + launch.launch_count, 0)}
+                    </span>
+                  </p>
+                )}
               </div>
               <button
                 type="button"
@@ -394,48 +501,36 @@ export function AdminStatsSection() {
 
             {/* Content */}
             <div className="p-6 overflow-y-auto space-y-6 flex-1 text-right">
-              {/* Who played list */}
-              <div>
-                <h4 className="text-xs font-black text-white/50 uppercase tracking-wider mb-3">שחקנים והפעלות</h4>
-                {historicalLaunches.filter((s) => s.game_url === selectedGame.game_url).length === 0 ? (
-                  <p className="text-sm text-white/40">אף אחד לא שיחק במשחק זה עדיין.</p>
-                ) : (
+              {selectedLaunches.length > 0 && (
+                <div>
+                  <h4 className="mb-3 text-xs font-black text-white/50">הפעלות לפי שחקן (כל התקופה)</h4>
                   <div className="grid gap-2 sm:grid-cols-2">
-                    {historicalLaunches
-                      .filter((s) => s.game_url === selectedGame.game_url)
-                      .sort((a, b) => b.launch_count - a.launch_count)
-                      .map((userStat, idx) => (
-                        <div
-                          key={idx}
-                          className="flex items-center justify-between p-3 bg-white/5 rounded-xl border border-white/5"
-                        >
-                          <span className="font-semibold text-white/95 text-sm">
-                            {userStat.kid_profiles?.full_name || "שחקן לא מזוהה"}
-                          </span>
-                          <span className="text-xs bg-white/10 px-2 py-1 rounded-md border border-white/5 font-bold text-white/80">
-                            {userStat.launch_count} הפעלות
-                          </span>
-                        </div>
-                      ))}
+                    {selectedLaunches.sort((a, b) => b.launch_count - a.launch_count).map((launch, idx) => (
+                      <div key={idx} className="flex items-center justify-between gap-2 rounded-xl border border-white/5 bg-white/5 p-3">
+                        <span className="text-sm font-semibold text-white/95">
+                          {launch.kid_profiles?.full_name || "שחקן לא מזוהה"}
+                        </span>
+                        <span className="rounded-md border border-white/5 bg-white/10 px-2 py-1 text-xs font-bold text-white/80">
+                          {launch.launch_count} הפעלות
+                        </span>
+                      </div>
+                    ))}
                   </div>
-                )}
-              </div>
+                </div>
+              )}
 
               {/* Multiplayer sessions list */}
               {selectedGame.is_multiplayer && (
                 <div>
-                  <h4 className="text-xs font-black text-white/50 uppercase tracking-wider mb-3">סשנים מרובי משתתפים אחרונים</h4>
-                  {sessionsList.filter((s) => s.games?.game_url === selectedGame.game_url).length === 0 ? (
-                    <p className="text-sm text-white/40">אין סשנים מוקלטים למשחק זה.</p>
+                  <h4 className="text-xs font-black text-white/50 uppercase tracking-wider mb-3">סשנים אחרונים בתקופה</h4>
+                  {selectedSessions.recent.length === 0 ? (
+                    <p className="text-sm text-white/40">לא נוצרו סשנים בתקופה זו.</p>
                   ) : (
                     <div className="space-y-3">
-                      {sessionsList
-                        .filter((s) => s.games?.game_url === selectedGame.game_url)
-                        .slice(0, 15)
-                        .map((session, idx) => {
+                      {selectedSessions.recent.map((session) => {
                           const names = Array.isArray(session.player_names) ? session.player_names : [];
                           return (
-                            <div key={idx} className="p-4 bg-white/5 rounded-xl border border-white/5 flex flex-col gap-2">
+                            <div key={session.id} className="p-4 bg-white/5 rounded-xl border border-white/5 flex flex-col gap-2">
                               <div className="flex items-center justify-between text-[11px] text-white/40">
                                 <span>{new Date(session.created_at).toLocaleString("he-IL")}</span>
                                 {session.peak_player_count > 0 && (
