@@ -679,11 +679,7 @@ export class PlaygroundWobbleRoom {
       players: [...this.members.values()].map(({ disconnectedAt: _, ...member }) => ({
         ...member,
       })),
-      observers: [...this.observers.values()].map((profile) => ({
-        userId: profile.userId,
-        name: profile.name,
-        role: profile.role === "admin" ? "admin" : "teacher",
-      })),
+      observers: [], // Staff observers stay private. The v1 protocol requires this field.
       results:
         this.engine.state.phase === "finished" ? [...buildResults(this.engine.state.players)] : [],
       standings: selection.standings,

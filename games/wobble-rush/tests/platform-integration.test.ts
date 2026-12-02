@@ -182,8 +182,11 @@ describe("Wobble app admission and persistence", () => {
       const { gateway, room } = await fixture()
       gateway.roles.set(TEACHER, role)
       await room.attach(await gateway.admit(await gateway.profile(TEACHER), SESSION, true))
+      expect(room.view(HOST).observers).toEqual([])
+      expect(room.view(GUEST).observers).toEqual([])
       expect(room.view(TEACHER)).toMatchObject({
         observer: true,
+        observers: [],
         actorId: null,
         canControl: false,
         canManageSession: role === "admin",

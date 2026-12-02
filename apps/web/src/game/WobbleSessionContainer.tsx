@@ -155,7 +155,6 @@ export function WobbleSessionContainer({ sessionId, backHref = '/home', backLabe
             <span className={badge}>{!player.connected ? 'מקום שמור · מנותק' : player.pending ? `ממתינים ל${view.mode === 'cup' ? 'גביע' : 'מרוץ'} הבא` : player.loaded ? 'מחובר' : 'טוענים…'}</span>
             {view.canRemovePlayers && player.userId !== view.selfUserId && <Button size="sm" className={danger} onClick={() => game.control({ action: 'remove', userId: player.userId })}>הסרה</Button>}
           </li>)}</ul>
-          {view.observers.length > 0 && <><h3 className="font-bold">צופים</h3><ul>{view.observers.map(observer => <li key={observer.userId}><bdi>{observer.name}</bdi> · {observer.role === 'admin' ? 'מנהל' : 'מורה'}</li>)}</ul></>}
           {players.some(player => player.pending) && <p role="status">מצטרפים חדשים ייכנסו אוטומטית למשחק הבא לאחר הסכמה למשחק נוסף.</p>}
         </section>}
         {social && <>

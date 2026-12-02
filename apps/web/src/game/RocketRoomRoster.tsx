@@ -39,13 +39,5 @@ export function RocketRoomRoster({ view, control }: {
           ? `מיועד לקבוצה ${view.players.find(slot => slot.actorId === player.actorId)?.team === 'blue' ? 'הכחולה' : 'הכתומה'}` : 'ישובץ בבעיטת הפתיחה הבאה'}</p>}
       </li>)}</ul>
     </div>}
-    {view.observers.length > 0 && <div className="space-y-2 border-t border-slate-200 pt-3 dark:border-white/10">
-      <h3 className="font-bold">צופים בחדר</h3>
-      <ul className="space-y-2">{view.observers.map(observer => <li key={observer.userId} className="flex items-center gap-2">
-        <bdi className="min-w-0 flex-1 break-words">{observer.name}</bdi>
-        {self(observer.userId) && <span className={badge}>אני</span>}
-        <span className={badge}>{observer.role === 'admin' ? 'מנהל' : 'מורה'}</span>
-      </li>)}</ul>
-    </div>}
   </section>;
 }

@@ -367,7 +367,9 @@ try {
   assert.equal(views.get(late)!.pending, true);
   assert.equal(views.get(late)!.actorId, null);
   await until(() => views.get(host)!.pendingPlayers.some(player => player.userId === uid(3)), 'host sees queued recruit');
-  assert.equal(views.get(host)!.observers[0]!.role, 'teacher');
+  assert.deepEqual(views.get(host)!.observers, []);
+  assert.deepEqual(views.get(late)!.observers, []);
+  assert.deepEqual(views.get(observer)!.observers, []);
   late.send('platform-control', { action: 'assign-pending', userId: uid(3), actorId: 'rocket-7' });
   await until(() => errors.get(late)!.includes('CONTROL_FORBIDDEN'), 'recruit cannot assign itself');
   await pause(350);

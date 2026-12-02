@@ -592,8 +592,7 @@ export class PlaygroundRoom extends colyseus.Room<GameState> {
       rematch: this.rematch ? { id: this.rematch.id, deadline: this.rematchDeadline, accepted: [...this.rematch.accepted], refused: [...this.rematch.refused] } : null,
       pendingPlayers: [...this.seats.pending.values()].map(human => ({ userId: human.userId, name: human.name,
         connected: !!human.connectionId, actorId: this.seats.pendingTargets.get(human.userId) ?? null })),
-      observers: [...this.admitted.values()].filter(value => value.observer).map(value => ({
-        userId: value.profile.userId, name: value.profile.name, role: value.profile.role })),
+      observers: [], // Staff observers stay private. The v1 protocol requires this field.
       canControl: !this.completed && (admission.profile.role !== 'kid' || admission.profile.userId === this.seats.hostUserId),
       canModerate: admission.profile.role === 'teacher' || admission.profile.role === 'admin',
       inputFloor: input ? { jumpSequence: input.jumpSequence, cameraToggleSequence: input.cameraToggleSequence } : null,
