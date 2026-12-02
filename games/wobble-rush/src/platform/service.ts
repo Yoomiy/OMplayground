@@ -156,7 +156,7 @@ export function createPlatformService(options: PlatformServiceOptions) {
       }
       const allocationId = randomUUID()
       const claimed = await options.gateway.update(session, {
-        ...(saved ? { status: "paused" } : {}),
+        ...(saved ? { status: "paused", last_activity: new Date(saved.savedAt).toISOString() } : {}),
         connected_player_ids: [],
         connected_player_names: [],
         game_state: {

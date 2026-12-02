@@ -679,7 +679,9 @@ describe("Wobble app admission and persistence", () => {
         SESSION,
       ),
     ).toThrow("SAVE_UNAVAILABLE")
-    expect(() => checkpoints.read(signed, SESSION, saved.savedAt + 24 * 60 * 60_000)).toThrow(
+    const dayMs = 24 * 60 * 60_000
+    expect(checkpoints.read(signed, SESSION, saved.savedAt + 29 * dayMs)).toEqual(saved)
+    expect(() => checkpoints.read(signed, SESSION, saved.savedAt + 30 * dayMs)).toThrow(
       "SAVE_EXPIRED",
     )
   })

@@ -86,6 +86,18 @@ export class PostgresTestDatabase {
     ])
       this.exec(readFileSync(new URL(path, import.meta.url), "utf8"));
   }
+  private installProjectionSnapshot() {
+    // The rest of this migration requires the classroom and Realtime schemas.
+    const migration = readFileSync(new URL(
+      "../../../../supabase/migrations/20261201162000_realtime_refresh_snapshots.sql",
+      import.meta.url,
+    ), "utf8");
+    const definition = migration.match(
+      /^CREATE FUNCTION public\.voxel_project_session_snapshot\([\s\S]*?^GRANT EXECUTE ON FUNCTION public\.voxel_project_session_snapshot[^\n]+;$/m,
+    )?.[0];
+    if (!definition) throw new Error("Missing Voxel snapshot RPC definition");
+    this.exec(definition);
+  }
   installRoster() {
     this.exec(
       readFileSync(
@@ -115,6 +127,7 @@ export class PostgresTestDatabase {
       ),
     );
     this.installModeration();
+    this.installProjectionSnapshot();
     this.installChat();
     this.installMedia();
     this.exec(
@@ -272,6 +285,7 @@ export class PostgresTestDatabase {
       "voxel_begin_staff",
       "voxel_finish_staff",
       "voxel_project_session",
+      "voxel_project_session_snapshot",
       "voxel_session_policy",
       "voxel_acquire_room",
       "voxel_acquire_seeded_room",

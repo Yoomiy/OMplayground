@@ -182,8 +182,7 @@ test(
       assert.deepEqual(restored.inventories, saved.inventories);
     } finally {
       for (const p of probes) p.socket.terminate();
-      await gateway.close();
-      await wire.close();
+      await wire.close(() => gateway.close());
     }
   },
 );

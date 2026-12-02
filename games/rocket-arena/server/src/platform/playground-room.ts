@@ -545,7 +545,7 @@ export class PlaygroundRoom extends colyseus.Room<GameState> {
       const nextStatus = status ?? (this.completed ? 'completed' : this.lastPhase === 'waiting' ? 'waiting' : this.paused ? 'paused' : 'playing');
       const activityAt = new Date(nextStatus === 'completed' ? Date.now() : this.pausedAt ?? Date.now()).toISOString();
       const checkpoint = flow && nextStatus !== 'completed' ? dependencies.checkpoints.sign({
-        version: 1, sessionId: this.sessionId, expiresAt: (this.pausedAt ?? Date.now()) + PAUSED_RETENTION_MS,
+        version: 2, sessionId: this.sessionId, expiresAt: (this.pausedAt ?? Date.now()) + PAUSED_RETENTION_MS,
         waiting: flow.phase === 'waiting', ...captureSeats(this.seats), progress: {
           blueScore: flow.blueScore, orangeScore: flow.orangeScore, regulationStepsRemaining: flow.regulationStepsRemaining,
           regulationCutoffResolved: flow.regulationCutoffResolved },
@@ -651,7 +651,7 @@ export class PlaygroundRoom extends colyseus.Room<GameState> {
       const host = accepted.find(human => human.userId === this.seats.hostUserId) ?? accepted[0]!;
       const ids = new Set(accepted.map(human => human.userId));
       const captured = captureSeats(this.seats);
-      const checkpoint: SavedRoom = { version: 1, sessionId: this.sessionId, expiresAt: Date.now() + PAUSED_RETENTION_MS,
+      const checkpoint: SavedRoom = { version: 2, sessionId: this.sessionId, expiresAt: Date.now() + PAUSED_RETENTION_MS,
         waiting: true, ...captured, hostUserId: host.userId,
         seats: captured.seats.map(seat => ({ ...seat, human: seat.human && ids.has(seat.human.userId) ? seat.human : null })),
         pending: captured.pending.filter(human => ids.has(human.userId)),

@@ -1,9 +1,9 @@
 {
-  "buildId": "89976f0a0749b0902a956e317f3479783e09dfb1acf24625930fecd84c3ff8ed",
+  "buildId": "4a2f8ab20aa672e7ff86da9a24c1940b2399ef7a7cc27ada6c6c67a4c56f92d7",
   "engineHash": "83a2ee1a6f731a6b6f515f16a121ca38311bb126266508d394177127f8ea1237",
   "contentHash": "2901239743859cde06ec4544cb84bb22f0c6062c4f83234dc2f8ac0d380cd21a",
-  "clientHash": "d62fe739d07322c605f5589440da35756d49d642f62f55ad336c8e5b6206f7aa",
-  "serverHash": "441fafec1c3cd4e257004df7a245e1ebdfb18648b2d5f7aa9824265b24359f80",
+  "clientHash": "9be950f23ed8e13ce525951f6a6352c9f2abe8dd048589592a9c55bfb635e5ea",
+  "serverHash": "07fadca7b3ad580e72708712ff633b19da2cd527f56bfdb41477273df8c80969",
   "client": [
     {
       "path": "assets/break-DPSoepx8.ogg",
@@ -126,8 +126,8 @@
       "hash": "3eba68d7069335da8b4813e3ac4ebc1fd632fd4d33ae70916a6686085b5f8dce"
     },
     {
-      "path": "assets/index-g07UdCvs.js",
-      "hash": "f36e401e61698bf4d48efda9b7717c11bc1ce28b65d614de439ea73aa4a43689"
+      "path": "assets/index-aDff3ifu.js",
+      "hash": "d1d53698b8b04b5b1f5ca925888fe82d35d1f7ddb548d7d1269b9fd9455ac2f8"
     },
     {
       "path": "assets/index-P3AiFv1J.css",
@@ -311,7 +311,7 @@
     },
     {
       "path": "index.html",
-      "hash": "653bf6e3e647111eb3be732282dd3bff3690dce7a4f21aae927ad9febf2381f4"
+      "hash": "7f542f3d5a8044a06c415254419a48433c2987082e54074c5e049e1a7a6d3437"
     },
     {
       "path": "voxel-audio-NOTICE.txt",
@@ -321,7 +321,7 @@
   "server": [
     {
       "path": "build.json",
-      "hash": "0944ef6f42123887f8907e03640f7c1fd27957a7d3ccd80320369e57c084d28a"
+      "hash": "9e0bef4c35e7f3a04240315d98831a08909945f6ab5c1fc7e3aa98a0653924a0"
     },
     {
       "path": "content.json",
@@ -333,11 +333,11 @@
     },
     {
       "path": "gateway.js",
-      "hash": "fccad333328ae283bc2bedaa699af4f4d95352a3ea58265c1c85fd265d233097"
+      "hash": "d65207c9e0a360d2d50c3f9aa99501b7f4f28fd766e7faee97d2944233503afe"
     },
     {
       "path": "gateway.js.map",
-      "hash": "ac982a1b954744663ba7f6bd13b0c3c274e8fff576b8e16b547faf8f8224f46a"
+      "hash": "a51d0916a7ea13f4cdcebbba5120d38e18d5381e963837cd195a8ab1d4b9b7aa"
     },
     {
       "path": "room-worker.js",
@@ -345,7 +345,7 @@
     },
     {
       "path": "room-worker.js.map",
-      "hash": "23047724213ef4bf185f5bcda96c10ab235c42c61e33255bb5723b7efb0cf855"
+      "hash": "b8b74e011462b97b45c5eb7cb1df0fb47ddfbf7c0bce763b4d174de437984766"
     }
   ]
 }

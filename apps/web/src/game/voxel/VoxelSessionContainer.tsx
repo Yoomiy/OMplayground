@@ -1,3 +1,5 @@
+import { createRealtimeRefresh, legacyPolling } from "@/lib/realtimeRefresh";
+import { readSessionProjection } from "./session-projection";
 import type { DiagnosticDetail } from "@playground/voxel-runtime";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -9,6 +11,9 @@ import { getVoxelRuntimeUrl } from "@/lib/voxelRuntimeUrl";
 import { createVoxelApi, VoxelApiError } from "./session-api";
 import { VoxelSurface } from "./VoxelSurface";
 import type { SessionProjection } from "./session-projection";
+
+// The platform presence lease lasts at most 15 seconds.
+const PROJECTION_TIMEOUT_MS = 12_000;
 
 export function VoxelSessionContainer({ sessionId }: { sessionId: string }) {
   const navigate = useNavigate(),
@@ -50,45 +55,90 @@ export function VoxelSessionContainer({ sessionId }: { sessionId: string }) {
     [metadataUnavailable, setMetadataUnavailable] = useState(false);
   const telemetry = useRef(new Map<string, number>()),
     scopeAbort = useRef<AbortController | null>(null);
+  const connection = useRef<{
+    api: NonNullable<typeof api>;
+    connected: () => void;
+    disconnected: () => void;
+    project: (value: unknown) => void;
+  } | null>(null);
   useEffect(() => {
     setSession(null);
     setMetadataUnavailable(false);
     if (!api) return;
     const abort = new AbortController();
     scopeAbort.current = abort;
-    let running = false,
-      ended = false;
-    const refresh = async () => {
-      if (running || ended || abort.signal.aborted) return;
-      running = true;
+    let connected = false;
+    let projectionVersion = 0;
+    let projectionDeadline: number | undefined;
+    const stop = () => {
+      window.clearTimeout(projectionDeadline);
+      recovery.dispose();
+    };
+    const recovery = createRealtimeRefresh("voxel-session", async () => {
+      const version = projectionVersion;
       try {
         const next = await api.session(abort.signal);
-        if (!abort.signal.aborted) {
+        if (!abort.signal.aborted && version === projectionVersion) {
           setSession(next);
-          ended = next.status === "completed";
           setMetadataUnavailable(false);
+          if (next.status === "completed") stop();
         }
+        return true;
       } catch {
-        if (!abort.signal.aborted) {
-          setMetadataUnavailable(true);
-        }
-      } finally {
-        running = false;
+        if (!abort.signal.aborted && version === projectionVersion) setMetadataUnavailable(true);
+        return false;
       }
+    }, 10_000, undefined, false);
+    const waitForProjection = (presenceUntil?: number) => {
+      window.clearTimeout(projectionDeadline);
+      const remaining = presenceUntil ? presenceUntil - Date.now() - 1000 : PROJECTION_TIMEOUT_MS;
+      const delay = Math.max(0, Math.min(PROJECTION_TIMEOUT_MS, remaining));
+      projectionDeadline = window.setTimeout(() => recovery.status("CLOSED"), delay);
     };
-    void refresh();
-    const timer = setInterval(() => void refresh(), 10000);
-    const visible = () => {
-      if (document.visibilityState === "visible") void refresh();
+    const handlers = {
+      api,
+      connected: () => {
+        connected = true;
+        recovery.snapshot();
+      },
+      disconnected: () => {
+        if (!connected) return;
+        connected = false;
+        window.clearTimeout(projectionDeadline);
+        recovery.status("CLOSED");
+      },
+      project: (value: unknown) => {
+        if (abort.signal.aborted) return;
+        try {
+          const projection = readSessionProjection(value);
+          if (projection.id !== sessionId) return;
+          projectionVersion++;
+          setSession(projection);
+          setMetadataUnavailable(false);
+          if (projection.status === "completed") {
+            stop();
+          } else {
+            recovery.acceptSnapshot();
+            waitForProjection(projection.presenceUntil);
+          }
+        } catch {
+          recovery.status("CLOSED");
+        }
+      },
     };
-    document.addEventListener("visibilitychange", visible);
+    connection.current = handlers;
+    waitForProjection();
+    recovery.snapshot();
+    const timer = legacyPolling("voxel") ? window.setInterval(recovery.snapshot, 10_000) : undefined;
     return () => {
       abort.abort();
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", visible);
+      stop();
+      window.clearInterval(timer);
+      if (connection.current === handlers) connection.current = null;
       if (scopeAbort.current === abort) scopeAbort.current = null;
     };
-  }, [api]);
+  }, [api, sessionId]);
+
   const diagnostic = useCallback(
     (
       operation: string,
@@ -141,6 +191,15 @@ export function VoxelSessionContainer({ sessionId }: { sessionId: string }) {
       <VoxelSurface
         api={api}
         session={session}
+        onSessionConnected={() => {
+          if (connection.current?.api === api) connection.current.connected();
+        }}
+        onSessionDisconnected={() => {
+          if (connection.current?.api === api) connection.current.disconnected();
+        }}
+        onSessionProjection={(value) => {
+          if (connection.current?.api === api) connection.current.project(value);
+        }}
         userId={user.id}
         isStaff={isAdmin || profile?.role === "teacher"}
         canChoosePlayer={!isAdmin && profile?.role === "teacher"}

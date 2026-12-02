@@ -13,6 +13,7 @@ export type SessionProjection = Readonly<{
     actor: AdmittedActor,
     proof: Pick<Authorization, 'expiresAt' | 'membershipRevision'>,
   ): Promise<void>;
+  projectSnapshot?(lease: RoomLease, sequence: number, view: SessionView): Promise<Record<string, unknown> | boolean>;
   project(lease: RoomLease, sequence: number, view: SessionView): Promise<boolean>;
 }>;
 

@@ -1,3 +1,4 @@
+import { createRealtimeRefresh } from "@/lib/realtimeRefresh";
 import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { useParams, useNavigate, useSearchParams } from "react-router-dom";
 import { DisconnectReason, Room, RoomEvent, Participant, Track } from "livekit-client";
@@ -648,103 +649,76 @@ export function ClassroomPage() {
   }, [classroomBoardToken, connState, drawSessionId, roomCode, roomAccountId]);
 
 
-  // Fetch classroom metadata. The drawing session socket is the source of whiteboard state.
+  const classroomRefreshRef = useRef<(() => void) | undefined>();
   useEffect(() => {
     if (!roomCode) return;
-    let cancelled = false;
-
-    async function loadSession() {
-      setLoadingSession(true);
-      const { data, error } = await supabase
-        .from("classroom_sessions")
-        .select("*")
-        .eq("room_code", roomCode)
-        .maybeSingle();
-
-      if (cancelled) return;
-      if (error || !data) {
-        setSessionError("הכיתה הווירטואלית לא נמצאה או שהיא בוטלה.");
-        setLoadingSession(false);
+    let disposed = false;
+    let loaded = false;
+    let revision = 0;
+    const apply = (updated: ClassroomSessionData | null) => {
+      if (!updated || updated.status === "ended") {
+        const roomId = updated?.id;
+        classroomEndedByHostRef.current = true;
+        clearCachedClassroomChats();
+        if (roomId) void clearClassroomLibrary(roomId).catch(() => {});
+        writePresenterSessionToken(roomCode, null);
+        setConnError("השיעור הופסק על ידי המורה.");
+        roomRef.current?.disconnect();
+        roomRef.current = null;
+        setRoom(null);
+        setConnState("disconnected");
+        setMicOn(false);
+        setCamOn(false);
+        setIsScreenSharing(false);
+        if (!isEndingClassroomRef.current) navigate("/classroom-ended", { replace: true });
         return;
       }
-      if (data.status === "ended") {
-        navigate("/classroom-ended", { replace: true });
-        setLoadingSession(false);
-        return;
+      loaded = true;
+      setSessionData(updated);
+      if (updated.settings) {
+        const settings = updated.settings;
+        setRoomSettings((prev) => ({ ...prev, ...settings }));
+        if (typeof settings.whiteboardVisible === "boolean") setShowBoard(settings.whiteboardVisible);
+        if (Number.isFinite(settings.presentationPercent))
+          setStageSplitPercent(Math.max(30, Math.min(70, Number(settings.presentationPercent))));
+        setPresenterIdentity(typeof settings.presentationPresenterIdentity === "string" ? settings.presentationPresenterIdentity : null);
+        setPresenterEpoch(Number.isInteger(settings.presentationPresenterEpoch) ? Number(settings.presentationPresenterEpoch) : 0);
+        setPresentationActive(settings.presentationVisible === true);
+        setPresentationTitle(typeof settings.presentationTitle === "string" ? settings.presentationTitle : null);
       }
-
-      setSessionData(data as ClassroomSessionData);
-      if (data.settings) {
-        setRoomSettings((prev) => ({ ...prev, ...data.settings }));
-        if (typeof data.settings.whiteboardVisible === "boolean") {
-          setShowBoard(data.settings.whiteboardVisible);
-        }
-        if (Number.isFinite(data.settings.presentationPercent)) {
-          setStageSplitPercent(Math.max(30, Math.min(70, Number(data.settings.presentationPercent))));
-        }
-        setPresenterIdentity(typeof data.settings.presentationPresenterIdentity === "string" ? data.settings.presentationPresenterIdentity : null);
-        setPresenterEpoch(Number.isInteger(data.settings.presentationPresenterEpoch) ? Number(data.settings.presentationPresenterEpoch) : 0);
-        setPresentationActive(data.settings.presentationVisible === true);
-        setPresentationTitle(typeof data.settings.presentationTitle === "string" ? data.settings.presentationTitle : null);
-      }
+    };
+    const recovery = createRealtimeRefresh("classroom", async () => {
+      const started = revision;
+      const { data, error } = await supabase.from("classroom_sessions")
+        .select("*").eq("room_code", roomCode).maybeSingle();
+      if (disposed || started !== revision) return true;
       setLoadingSession(false);
-    }
-
-    void loadSession();
+      if (error || (!data && !loaded)) {
+        if (!loaded) setSessionError("הכיתה הווירטואלית לא נמצאה או שהיא בוטלה.");
+        return !error;
+      }
+      setSessionError(null);
+      apply(data as ClassroomSessionData | null);
+      return true;
+    }, 5000);
+    classroomRefreshRef.current = recovery.snapshot;
+    recovery.subscribe(() => supabase.channel(`classroom-room-${roomCode}`)
+      .on("postgres_changes", {
+        event: "UPDATE", schema: "public", table: "classroom_sessions", filter: `room_code=eq.${roomCode}`,
+      }, (payload) => {
+        revision++;
+        setLoadingSession(false);
+        setSessionError(null);
+        apply(payload.new as ClassroomSessionData);
+      })
+      );
+    recovery.snapshot();
     return () => {
-      cancelled = true;
+      disposed = true;
+      classroomRefreshRef.current = undefined;
+      recovery.dispose();
     };
-  }, [roomCode]);
-
-  // Realtime subscription for session ending / setting changes
-  useEffect(() => {
-    if (!roomCode) return;
-    const ch = supabase
-      .channel(`classroom-room-${roomCode}`)
-      .on(
-        "postgres_changes",
-        {
-          event: "UPDATE",
-          schema: "public",
-          table: "classroom_sessions",
-          filter: `room_code=eq.${roomCode}`
-        },
-        (payload) => {
-          const updated = payload.new as ClassroomSessionData;
-          if (updated.status === "ended") {
-            classroomEndedByHostRef.current = true;
-            clearCachedClassroomChats();
-            void clearClassroomLibrary(updated.id).catch(() => {});
-            writePresenterSessionToken(roomCode, null);
-            setConnError("השיעור הופסק על ידי המורה.");
-            roomRef.current?.disconnect();
-            roomRef.current = null;
-            setRoom(null);
-            setConnState("disconnected");
-            setMicOn(false);
-            setCamOn(false);
-            setIsScreenSharing(false);
-            if (!isEndingClassroomRef.current) {
-              navigate("/classroom-ended", { replace: true });
-            }
-          } else if (updated.settings) {
-            setRoomSettings((prev) => ({ ...prev, ...updated.settings }));
-            if (typeof updated.settings.whiteboardVisible === "boolean") {
-              setShowBoard(updated.settings.whiteboardVisible);
-            }
-            setPresenterIdentity(typeof updated.settings.presentationPresenterIdentity === "string" ? updated.settings.presentationPresenterIdentity : null);
-            setPresenterEpoch(Number.isInteger(updated.settings.presentationPresenterEpoch) ? Number(updated.settings.presentationPresenterEpoch) : 0);
-            setPresentationActive(updated.settings.presentationVisible === true);
-            setPresentationTitle(typeof updated.settings.presentationTitle === "string" ? updated.settings.presentationTitle : null);
-          }
-        }
-      )
-      .subscribe();
-
-    return () => {
-      void supabase.removeChannel(ch);
-    };
-  }, [clearCachedClassroomChats, roomCode]);
+  }, [clearCachedClassroomChats, navigate, roomCode]);
 
   // Handle participant updates in room (TEACHER ALWAYS FIRST)
   const updateParticipantList = useCallback((lkRoom: Room) => {
@@ -1328,6 +1302,7 @@ export function ClassroomPage() {
         updateParticipantList(lkRoom);
       });
       lkRoom.on(RoomEvent.Reconnected, () => {
+        classroomRefreshRef.current?.();
         // Republish our own state, then hydrate peers, including anyone who joined while offline.
         const localIdentity = lkRoom.localParticipant.identity;
         for (const identity of handStateRef.current.keys()) {
@@ -1341,6 +1316,7 @@ export function ClassroomPage() {
         requestHandStates(lkRoom);
       });
       lkRoom.on(RoomEvent.Disconnected, (reason?: DisconnectReason) => {
+        classroomRefreshRef.current?.();
         cancelHandSyncRef.current?.();
         handStateRef.current.clear();
         setIsHandRaised(false);
@@ -1583,7 +1559,7 @@ export function ClassroomPage() {
 
   const classroomRequest = useCallback(async (path: string, body: Record<string, unknown>) => {
     const { data } = await supabase.auth.getSession();
-    return fetch(`${getClassroomServerUrl()}${path}`, {
+    const response = await fetch(`${getClassroomServerUrl()}${path}`, {
       method: "POST",
       credentials: "include",
       headers: {
@@ -1592,6 +1568,8 @@ export function ClassroomPage() {
       },
       body: JSON.stringify(body)
     });
+    if ([401, 403, 404, 409].includes(response.status)) classroomRefreshRef.current?.();
+    return response;
   }, []);
 
   const handleLocalPresentationChange = useCallback((snapshot: {

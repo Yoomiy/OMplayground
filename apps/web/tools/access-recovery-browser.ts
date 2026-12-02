@@ -33,13 +33,17 @@ try {
   );
   writeFileSync(
     join(temp, "supabase.ts"),
-    "export const supabase={auth:{signOut:async()=>{window.accessFixture.signouts++;window.accessFixture.user=null;window.renderAccess();}}};",
+    `const listeners=new Set();
+window.invalidateAccess=()=>{for(const notify of listeners)notify();};
+export const supabase={realtime:{onHeartbeat(){}},channel(){let invalidate;
+return {on(_kind,_event,callback){invalidate=callback;return this;},subscribe(status){listeners.add(invalidate);queueMicrotask(()=>status("SUBSCRIBED"));return this;},close(){listeners.delete(invalidate);}};
+},removeChannel:async channel=>channel.close(),auth:{signOut:async()=>{window.accessFixture.signouts++;window.accessFixture.user=null;window.renderAccess();}}};`,
   );
   writeFileSync(
     join(temp, "access.ts"),
-    `export {accessAfterCheck} from '${join(repo, "apps/web/src/lib/recessAccess.ts")}';
+    `export {accessAfterCheck,temporaryAccessFailure} from '${join(repo, "apps/web/src/lib/recessAccess.ts")}';
 export const RECESS_RECHECK_MS=100;
-export async function getPlaygroundAccessForUser(id){const f=window.accessFixture;f.checks++;if(f.hold)return new Promise(resolve=>f.waiting.push({id,resolve}));return structuredClone(f.next);}`,
+export async function getPlaygroundAccessSnapshot(id){const f=window.accessFixture;f.checks++;const result=f.hold?await new Promise(resolve=>f.waiting.push({id,resolve})):structuredClone(f.next);return {result,legacy:false};}`,
   );
   writeFileSync(
     join(temp, "entry.tsx"),
@@ -115,7 +119,10 @@ const root=createRoot(document.querySelector('#root'));window.renderAccess=()=>r
   assert(address && typeof address === "object");
   browser = await launchSoftwareBrowser();
   const page = await browser.newPage();
+  await page.addInitScript(() => { Math.random = () => 0; });
   page.setDefaultTimeout(10000);
+  page.on("pageerror", (error) => console.error(error.message));
+  await page.clock.install();
   await page.goto(`http://127.0.0.1:${address.port}`);
   await page
     .getByRole("button", { name: "בדיקה חוזרת", exact: true })
@@ -143,12 +150,9 @@ const root=createRoot(document.querySelector('#root'));window.renderAccess=()=>r
     const f = (window as any).accessFixture;
     f.next = { allowed: false, reason: "schedule_error", message: "temporary" };
     f.before = f.checks;
+    (window as any).invalidateAccess();
   });
-  await page.waitForFunction(
-    () =>
-      (window as any).accessFixture.checks >
-      (window as any).accessFixture.before + 1,
-  );
+  await page.waitForFunction(() => (window as any).accessFixture.checks > (window as any).accessFixture.before);
   assert.equal(await page.locator("[data-game]").count(), 1);
   assert.equal(
     await page.evaluate(() => (window as any).accessFixture.mounts),
@@ -156,8 +160,17 @@ const root=createRoot(document.querySelector('#root'));window.renderAccess=()=>r
   );
   await page.getByRole("button", { name: "Fullscreen iframe" }).click();
   await page.waitForFunction(() => document.fullscreenElement?.tagName === "IFRAME");
-  await page.clock.install();
   await page.clock.pauseAt(new Date(Date.now() + 1000));
+  await page.evaluate(() => {
+    const win = window as any;
+    win.accessFixture.next = { allowed: true, role: "kid", expiresAt: Date.now() + 700000 };
+    win.invalidateAccess();
+  });
+  await page.clock.runFor(100);
+  const healthyReads = await page.evaluate(() => (window as any).accessFixture.checks);
+  await page.clock.runFor(300000);
+  const backgroundReads = await page.evaluate(() => (window as any).accessFixture.checks) - healthyReads;
+  assert.ok(backgroundReads >= 2 && backgroundReads <= 3, `expected sparse access reconciliation, got ${backgroundReads} reads`);
   await page.evaluate(() => {
     (window as any).accessFixture.next = {
       allowed: true,
@@ -175,7 +188,7 @@ const root=createRoot(document.querySelector('#root'));window.renderAccess=()=>r
   await page.getByRole("button", { name: "Fullscreen wrapper" }).click();
   await page.waitForFunction(() => document.fullscreenElement?.hasAttribute("data-game"));
   assert.equal(await page.locator("[data-game]").count(), 1);
-  await page.getByRole("button", { name: "סגירת התראת הפסקה" }).click();
+  await page.getByRole("button", { name: "סגירת התראת הפסקה" }).evaluate((button) => (button as HTMLButtonElement).click());
   await warning.waitFor({ state: "detached" });
   assert.equal(await page.evaluate(() => document.fullscreenElement?.hasAttribute("data-game")), true);
   await page.evaluate(() => {
@@ -187,7 +200,13 @@ const root=createRoot(document.querySelector('#root'));window.renderAccess=()=>r
   await page.locator("[data-game]").waitFor();
   await page.clock.runFor(100);
   assert.equal(await warning.count(), 0);
-  await page.clock.fastForward(60000);
+  await page.evaluate(() => {
+    (window as any).accessFixture.next = {
+      allowed: false, role: "kid", reason: "outside_recess",
+      opensAt: Date.now() + 60100, message: "closed",
+    };
+  });
+  await page.clock.runFor(60000);
   await page
     .getByRole("heading", { name: "זמן לחזור לכיתה" })
     .waitFor();
@@ -195,6 +214,14 @@ const root=createRoot(document.querySelector('#root'));window.renderAccess=()=>r
     await page.evaluate(() => (window as any).accessFixture.signouts),
     0,
   );
+  const readsBeforeOpening = await page.evaluate(() => {
+    const fixture = (window as any).accessFixture;
+    fixture.next = { allowed: false, reason: "profile_error", message: "opening snapshot unavailable" };
+    return fixture.checks;
+  });
+  await page.clock.runFor(100);
+  assert.equal(await page.evaluate(() => (window as any).accessFixture.checks), readsBeforeOpening + 1);
+  assert.equal(await page.locator("[data-game]").count(), 0);
   await page.evaluate(() => {
     (window as any).accessFixture.next = {
       allowed: true,
@@ -202,12 +229,12 @@ const root=createRoot(document.querySelector('#root'));window.renderAccess=()=>r
       expiresAt: Date.now() + 120000,
     };
   });
-  await page.clock.runFor(100);
+  await page.clock.runFor(10_100);
   await page.locator("[data-game]").waitFor();
   await reopened.waitFor();
   await page.clock.fastForward(6000);
   await reopened.waitFor({ state: "detached" });
-  await page.clock.fastForward(54000);
+  await page.clock.fastForward(43_900);
   await warning.waitFor();
   await page.evaluate(() => {
     (window as any).accessFixture.hold = true;
@@ -250,6 +277,8 @@ const root=createRoot(document.querySelector('#root'));window.renderAccess=()=>r
     JSON.stringify({
       result: "PASS",
       initialOutageRetry: true,
+      sparseHealthyReconciliation: true,
+    retriesFailedScheduledOpening: true,
       backgroundOutagePreservesGame: true,
       localRecessCutoff: true,
       oneMinuteRecessWarning: true,

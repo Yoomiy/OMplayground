@@ -1831,8 +1831,9 @@ export function AdminPage() {
             onClick={() =>
               void runRpc("admin_expire_old_sessions", { p_hours: 24 })
             }
+            title="השלמת מפגשים פעילים לאחר 24 שעות ללא פעילות ומפגשים מושהים לאחר 30 יום מההשהיה"
           >
-            השלם מפגשים ישנים (24 שע׳)
+            השלם מפגשים ישנים
           </button>
           <button
             type="button"

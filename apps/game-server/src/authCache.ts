@@ -12,6 +12,11 @@ export interface CachedAuthResult {
 const authCache = new Map<string, { result: CachedAuthResult; expiresAt: number }>();
 const AUTH_TTL_MS = 30_000; // 30 seconds
 
+export function invalidateCachedAuth(userId: string): void {
+  for (const [token, entry] of authCache)
+    if (entry.result.userId === userId) authCache.delete(token);
+}
+
 export async function getCachedAuth(
   supabaseAdmin: SupabaseClient,
   token: string

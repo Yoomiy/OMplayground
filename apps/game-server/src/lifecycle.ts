@@ -62,9 +62,49 @@ export async function persistGameStopped(
   if (error) throw error;
 }
 
+type TerminalCompletion = PersistGameEndedArgs & {
+  round?: string;
+  completionId: string;
+  stoppedBy?: string;
+};
+
+/** Commit the terminal state to an outbox before attempting the projection write. */
+export async function persistTerminalGame(args: TerminalCompletion): Promise<"applied" | "superseded"> {
+  if (args.round === undefined) {
+    // Services can still start before the Realtime recovery migration is installed.
+    if (args.stoppedBy) await persistGameStopped({ ...args, stoppedBy: args.stoppedBy });
+    else await persistGameEnded(args);
+    return "applied";
+  }
+  const { error } = await args.supabase.rpc("queue_game_round_completion", {
+    p_session_id: args.sessionId,
+    p_round_id: args.round,
+    p_completion_id: args.completionId,
+    p_game_state: args.gameState,
+    p_stopped_by: args.stoppedBy ?? null,
+    p_connected_player_ids: args.connectedPlayerIds ?? [],
+    p_connected_player_names: args.connectedPlayerNames ?? [],
+    p_ended_at: args.endedAt ?? new Date().toISOString(),
+  });
+  if (error) throw error;
+  const { data, error: flushError } = await args.supabase.rpc("flush_game_round_completion", {
+    p_session_id: args.sessionId, p_round_id: args.round, p_completion_id: args.completionId,
+  });
+  if (flushError) throw flushError;
+  if (data !== "applied" && data !== "superseded") throw new Error("Invalid game completion response");
+  return data;
+}
+
+export async function flushTerminalGames(supabase: SupabaseClient): Promise<void> {
+  const { error } = await supabase.rpc("flush_game_completions");
+  if (error && error.code !== "PGRST202") throw error;
+}
+
 export interface PersistGameRematchArgs {
   supabase: SupabaseClient;
   sessionId: string;
+  round?: string;
+  nextRoundId?: string;
   gameState: unknown;
   playerIds?: string[];
   playerNames?: string[];
@@ -75,12 +115,13 @@ export interface PersistGameRematchArgs {
 
 export async function persistGameRematch(
   args: PersistGameRematchArgs
-): Promise<void> {
+) {
   const now = args.now ?? new Date().toISOString();
-  const { error } = await args.supabase
+  const update = args.supabase
     .from("game_sessions")
     .update({
       status: "playing",
+      ...(args.nextRoundId ? { native_round: args.nextRoundId } : {}),
       game_state: args.gameState as Record<string, unknown>,
       ...(args.playerIds ? { player_ids: args.playerIds } : {}),
       ...(args.playerNames ? { player_names: args.playerNames } : {}),
@@ -91,7 +132,24 @@ export async function persistGameRematch(
       last_activity: now
     })
     .eq("id", args.sessionId);
+  if (!args.round || !args.nextRoundId) {
+    const { error } = await update;
+    if (error) throw error;
+    return;
+  }
+  const snapshot = "native_round,game_state,player_ids,player_names";
+  const { data, error } = await update.eq("native_round", args.round).eq("status", "completed")
+    .select(snapshot).maybeSingle();
   if (error) throw error;
+  if (data?.native_round === args.nextRoundId) return data;
+
+  // A retry can arrive after the original update committed and its response was lost.
+  const { data: committed, error: lookupError } = await args.supabase.from("game_sessions")
+    .select(snapshot).eq("id", args.sessionId).eq("native_round", args.nextRoundId)
+    .in("status", ["playing", "paused"]).maybeSingle();
+  if (lookupError) throw lookupError;
+  if (!committed) throw new Error("Game round changed before rematch");
+  return committed;
 }
 
 export interface PersistRecessPauseArgs {
@@ -111,7 +169,7 @@ export async function persistRecessPause(
   args: PersistRecessPauseArgs
 ): Promise<void> {
   const now = args.now ?? new Date().toISOString();
-  const { error } = await args.supabase
+  const { data, error } = await args.supabase
     .from("game_sessions")
     .update({
       status: "paused",
@@ -120,8 +178,12 @@ export async function persistRecessPause(
       connected_player_names: args.connectedPlayerNames ?? [],
       last_activity: now
     })
-    .eq("id", args.sessionId);
+    .eq("id", args.sessionId)
+    .in("status", ["waiting", "playing", "paused"])
+    .select("id")
+    .maybeSingle();
   if (error) throw error;
+  if (!data) throw new Error("SESSION_COMPLETED");
 }
 
 export const persistGamePaused = persistRecessPause;
@@ -136,9 +198,9 @@ export interface PersistGameResumedArgs {
 
 export async function persistGameResumed(
   args: PersistGameResumedArgs
-): Promise<void> {
+): Promise<boolean> {
   const now = args.now ?? new Date().toISOString();
-  const { error } = await args.supabase
+  const { data, error } = await args.supabase
     .from("game_sessions")
     .update({
       status: "playing",
@@ -146,8 +208,12 @@ export async function persistGameResumed(
       connected_player_names: args.connectedPlayerNames,
       last_activity: now
     })
-    .eq("id", args.sessionId);
+    .eq("id", args.sessionId)
+    .eq("status", "paused")
+    .select("id")
+    .maybeSingle();
   if (error) throw error;
+  return data !== null;
 }
 
 export async function persistAdmissionHeartbeat(
@@ -175,27 +241,7 @@ export async function persistAdmissionHeartbeat(
   if (error) throw error;
 }
 
-export interface CleanupStalePausedArgs {
-  supabase: SupabaseClient;
-  /** Sessions untouched for longer than this roll over to 'completed'. */
-  olderThanMs: number;
-  now?: Date;
-}
-
-/**
- * Single UPDATE that ages out `paused` sessions so `SavedGames` doesn't
- * accumulate forever. Intended to run on a low-frequency timer.
- */
-export async function cleanupStalePausedSessions(
-  args: CleanupStalePausedArgs
-): Promise<void> {
-  const now = args.now ?? new Date();
-  const cutoff = new Date(now.getTime() - args.olderThanMs).toISOString();
-  const { error } = await args.supabase
-    .from("game_sessions")
-    .update({ status: "completed", ended_at: now.toISOString() })
-    .eq("status", "paused")
-    .not("invitation_code", "like", "class-draw-%")
-    .lt("last_activity", cutoff);
+export async function cleanupGameSaves(supabase: SupabaseClient): Promise<void> {
+  const { error } = await supabase.rpc("cleanup_game_saves");
   if (error) throw error;
 }

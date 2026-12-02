@@ -1,3 +1,4 @@
+import { createRealtimeRefresh, legacyPolling } from "@/lib/realtimeRefresh";
 import {
   createContext,
   useCallback,
@@ -18,7 +19,6 @@ import {
   type Participant,
   type Thread,
 } from "@/lib/directMessages";
-import { reportTelemetry } from "@/utils/telemetry";
 import { FeatureRetryGate } from "@/lib/featureRecovery";
 export type PrivateMessageRow = Message;
 export type InboxThread = Thread;
@@ -26,8 +26,11 @@ function useInboxState(userId?: string) {
   const [threads, setThreads] = useState<Thread[]>([]);
   const [unreadTotal, setUnread] = useState(0);
   const [loading, setLoading] = useState(false);
-  const [connection, setConnection] = useState<"connecting" | "live" | "degraded">("connecting");
+  type Connection = "connecting" | "live" | "degraded";
+  const [threadConnection, setThreadConnection] = useState<Connection>("connecting");
+  const [historyConnection, setHistoryConnection] = useState<Connection>("connecting");
   const [error, setError] = useState("");
+  const [conversationError, setConversationError] = useState("");
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState<string | null>(null);
   const [partner, setPartner] = useState<Participant | null>(null);
@@ -46,7 +49,8 @@ function useInboxState(userId?: string) {
   const threadVersion = useRef(0),
     historyVersion = useRef(0);
   const baseline = useRef(false),
-    seen = useRef(new Set<string>());
+    seen = useRef(new Set<string>()),
+    incomingBeforeBaseline = useRef(new Set<string>());
   const requests = useRef(new Map<string, { text: string; id: string }>());
   const threadRows = useRef(threads);
   threadRows.current = threads;
@@ -54,19 +58,26 @@ function useInboxState(userId?: string) {
   historyRows.current = messages;
   const historyMore = useRef(false);
   const hasHistoryRef = useRef(false);
-  type HistoryRequest = { id: string; version: number; controller: AbortController; promise: Promise<void> };
+  type HistoryRequest = { id: string; version: number; controller: AbortController; promise: Promise<boolean> };
   const historyRequests = useRef<{ latest?: HistoryRequest; older?: HistoryRequest }>({});
   const historyRetryGate = useRef(new FeatureRetryGate());
+  const historyRecoveryRef = useRef<ReturnType<typeof createRealtimeRefresh> | null>(null);
   const retryGate = useRef(new FeatureRetryGate());
   const loadHistory = useCallback(async (older = false, manual = false) => {
     const id = activeRef.current;
-    if (!id || (older && (!hasHistoryRef.current || !historyRows.current.length))) return;
+    if (!id || (older && (!hasHistoryRef.current || !historyRows.current.length))) return true;
     const slot = older ? "older" : "latest";
     const version = historyVersion.current;
     const pending = historyRequests.current[slot];
-    if (pending?.id === id && pending.version === version) return pending.promise;
-    if (!historyRetryGate.current.allows(manual)) return;
-    const request: HistoryRequest = { id, version, controller: new AbortController(), promise: Promise.resolve() };
+    if (pending?.id === id && pending.version === version) {
+      if (older) return pending.promise;
+      await pending.promise;
+      if (!alive.current || activeRef.current !== id || historyVersion.current !== version) return true;
+      const trailing = historyRequests.current.latest;
+      if (trailing?.id === id && trailing.version === version) return trailing.promise;
+    }
+    if (!historyRetryGate.current.allows(manual)) return false;
+    const request: HistoryRequest = { id, version, controller: new AbortController(), promise: Promise.resolve(true) };
     historyRequests.current[slot] = request;
     if (older) historyMore.current = true;
     (older ? setLoadingHistory : setLoadingConversation)(true);
@@ -96,12 +107,10 @@ function useInboxState(userId?: string) {
           }
           data = { ...data, messages: collected };
         }
-        if (!alive.current || version !== historyVersion.current || id !== activeRef.current) return;
+        if (!alive.current || version !== historyVersion.current || id !== activeRef.current) return true;
         historyRetryGate.current.success();
         setPartner(data.partner);
-        if (older) {
-          setHistoryError("");
-        }
+        (older ? setHistoryError : setConversationError)("");
         if (older || !historyMore.current) {
           hasHistoryRef.current = data.messages.length > MESSAGE_PAGE_SIZE;
           setHasHistory(hasHistoryRef.current);
@@ -113,11 +122,12 @@ function useInboxState(userId?: string) {
           historyRows.current = next;
           return next;
         });
+        return true;
       } catch (e) {
-        if (alive.current && id === activeRef.current && version === historyVersion.current) {
-          historyRetryGate.current.fail(e);
-          (older ? setHistoryError : setError)(e instanceof Error ? e.message : "לא ניתן לטעון את השיחה כרגע");
-        }
+        if (!alive.current || id !== activeRef.current || version !== historyVersion.current) return true;
+        historyRetryGate.current.fail(e);
+        (older ? setHistoryError : setConversationError)(e instanceof Error ? e.message : "לא ניתן לטעון את השיחה כרגע");
+        return false;
       } finally {
         if (historyRequests.current[slot] === request) {
           delete historyRequests.current[slot];
@@ -129,7 +139,7 @@ function useInboxState(userId?: string) {
     return request.promise;
   }, []);
   const refetch = useCallback(
-    async (older = false, manual = false) => {
+    async (older = false, manual = false, includeHistory = true) => {
       if (!userId || !retryGate.current.allows(manual)) return;
       const version = ++threadVersion.current;
       setLoading(true);
@@ -138,6 +148,7 @@ function useInboxState(userId?: string) {
         const data = await dmRpc<{ threads: Thread[]; unread_total: number }>(
           "list_private_threads",
           cursorArgs(cursor),
+          AbortSignal.timeout(10_000),
         );
         if (!alive.current || version !== threadVersion.current) return;
         retryGate.current.success();
@@ -145,10 +156,12 @@ function useInboxState(userId?: string) {
         if (!older) {
           const incoming = next
             .map((t) => t.lastMessage)
-            .filter((m) => m.to_kid_id === userId && !m.is_read && !seen.current.has(m.id));
-          if (baseline.current && incoming.length)
+            .filter((m) => m.to_kid_id === userId && !m.is_read && !seen.current.has(m.id) &&
+              (baseline.current || incomingBeforeBaseline.current.has(m.id)));
+          if (incoming.length)
             setArrivals((previous) => [...previous, ...incoming].slice(-30));
           baseline.current = true;
+          incomingBeforeBaseline.current.clear();
         }
         for (const t of next) seen.current.add(t.lastMessage.id);
         if (seen.current.size > 2000) seen.current = new Set([...seen.current].slice(-1000));
@@ -162,7 +175,9 @@ function useInboxState(userId?: string) {
         if (older || threadRows.current.length <= 30) setHasThreads(data.threads.length > 30);
         setUnread(data.unread_total);
         setError("");
-        if (!older) void loadHistory(false, manual);
+        if (!older && includeHistory && !await loadHistory(false, manual))
+          historyRecoveryRef.current?.snapshot();
+        return true;
       } catch (e) {
         if (alive.current && version === threadVersion.current) {
           retryGate.current.fail(e);
@@ -177,109 +192,53 @@ function useInboxState(userId?: string) {
   useEffect(() => {
     alive.current = true;
     if (!userId) return;
-    let disposed = false,
-      epoch = 0,
-      failedAt = 0,
-      lastRetry = 0;
-    void refetch();
-    const subscribe = () => {
-      const current = ++epoch;
-      return supabase
-        .channel(`inbox:${userId}`)
-        .on(
-          "postgres_changes",
-          {
-            event: "*",
-            schema: "public",
-            table: "private_messages",
-            filter: `to_kid_id=eq.${userId}`,
-          },
-          () => void refetch(),
-        )
-        .on(
-          "postgres_changes",
-          {
-            event: "*",
-            schema: "public",
-            table: "private_messages",
-            filter: `from_kid_id=eq.${userId}`,
-          },
-          () => void refetch(),
-        )
-        .subscribe((status, err) => {
-          if (disposed || current !== epoch) return;
-          if (status === "SUBSCRIBED") {
-            if (failedAt)
-              reportTelemetry({
-                level: "info",
-                message: "Inbox realtime recovered",
-                context: { appArea: "inbox" },
-              });
-            failedAt = 0;
-            setConnection("live");
-            void refetch();
-          } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
-            if (!failedAt)
-              reportTelemetry({
-                level: "warn",
-                message: "Inbox realtime channel failed",
-                context: {
-                  appArea: "inbox",
-                  status,
-                  errorName: err?.name,
-                  errorMessage: err?.message
-                    ?.replace(
-                      /Bearer\s+\S+|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g,
-                      "[redacted]",
-                    )
-                    .replace(/(apikey|access_token|token)=[^&\s]+/gi, "$1=[redacted]")
-                    .slice(0, 300),
-                },
-              });
-            failedAt ||= Date.now();
-            setConnection("degraded");
-          }
-        });
-    };
-    let channel = subscribe();
-    const refresh = () => {
-      if (!document.hidden) void refetch();
-    };
-    const timer = setInterval(() => {
-      if (document.hidden) return;
-      // Polling also discovers changes missed during apparently healthy subscriptions.
-      refresh();
-      if (failedAt && Date.now() - Math.max(failedAt, lastRetry) > 60_000) {
-        lastRetry = Date.now();
-        ++epoch;
-        void supabase
-          .removeChannel(channel)
-          .then(() => {
-            if (!disposed) channel = subscribe();
-          })
-          .catch(() => {
-            if (!disposed) setConnection("degraded");
-          });
+    const historyRecovery = createRealtimeRefresh(
+      "inbox-history", () => loadHistory(), 15_000, setHistoryConnection,
+    );
+    historyRecoveryRef.current = historyRecovery;
+    const recovery = createRealtimeRefresh(
+      "inbox", async () => (await refetch(false, false, false)) === true, 15_000, setThreadConnection,
+    );
+    const onMessage = (payload: { eventType: string; new: unknown }) => {
+      const message = payload.new as Partial<Message>;
+      const partnerId = message.from_kid_id === userId ? message.to_kid_id : message.from_kid_id;
+      if (!partnerId || partnerId === activeRef.current) historyRecovery.refresh();
+      if (payload.eventType === "INSERT" && message.to_kid_id === userId) {
+        if (!baseline.current && typeof message.id === "string")
+          incomingBeforeBaseline.current.add(message.id);
+        recovery.refreshInBackground();
+      } else {
+        recovery.refresh();
       }
-    }, 15_000);
-    window.addEventListener("focus", refresh);
-    window.addEventListener("online", refresh);
-    document.addEventListener("visibilitychange", refresh);
+    };
+    recovery.subscribe(() => supabase.channel(`inbox:${userId}`)
+      .on("postgres_changes", {
+        event: "*", schema: "public", table: "private_messages", filter: `to_kid_id=eq.${userId}`,
+      }, onMessage)
+      .on("postgres_changes", {
+        event: "*", schema: "public", table: "private_messages", filter: `from_kid_id=eq.${userId}`,
+      }, onMessage),
+      (status) => {
+        recovery.status(status);
+        historyRecovery.status(status);
+      },
+    );
+    const timer = legacyPolling("home") ? window.setInterval(() => {
+      recovery.snapshot();
+      historyRecovery.snapshot();
+    }, 15_000) : undefined;
     return () => {
       alive.current = false;
-      disposed = true;
-      ++epoch;
       ++threadVersion.current;
       ++historyVersion.current;
       for (const request of Object.values(historyRequests.current)) request?.controller.abort();
       historyRequests.current = {};
-      clearInterval(timer);
-      window.removeEventListener("focus", refresh);
-      window.removeEventListener("online", refresh);
-      document.removeEventListener("visibilitychange", refresh);
-      void supabase.removeChannel(channel).catch(() => {});
+      window.clearInterval(timer);
+      recovery.dispose();
+      historyRecovery.dispose();
+      historyRecoveryRef.current = null;
     };
-  }, [userId, refetch]);
+  }, [userId, refetch, loadHistory]);
   const select = useCallback(
     (id: string, show = true) => {
       activeRef.current = id;
@@ -293,6 +252,7 @@ function useInboxState(userId?: string) {
       setPartner(null);
       setMessages([]);
       setError("");
+      setConversationError("");
       setHasHistory(false);
       setLoadingHistory(false);
       setLoadingConversation(false);
@@ -300,7 +260,9 @@ function useInboxState(userId?: string) {
       historyRetryGate.current.success();
       retryGate.current.success();
       if (show) setOpen(true);
-      void loadHistory();
+      const recovery = historyRecoveryRef.current;
+      if (recovery) recovery.snapshot();
+      else void loadHistory();
     },
     [loadHistory],
   );
@@ -347,8 +309,8 @@ function useInboxState(userId?: string) {
     threads,
     messages,
     loading,
-    connection,
-    error,
+    connection: active && historyConnection === "degraded" ? historyConnection : threadConnection,
+    error: conversationError || error,
     unreadTotal,
     refetch: () => refetch(false, true),
     loadThreads: () => refetch(true, true),
@@ -362,7 +324,7 @@ function useInboxState(userId?: string) {
     loadingHistory,
     loadingConversation,
     historyError,
-    loadHistory: (manual = false) => loadHistory(true, manual),
+    loadHistory: async (manual = false) => { await loadHistory(true, manual); },
     drafts,
     setDraft: (text: string) => {
       if (active) setDrafts((p) => ({ ...p, [active]: text }));

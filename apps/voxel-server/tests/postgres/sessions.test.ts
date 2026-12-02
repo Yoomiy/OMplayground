@@ -121,14 +121,21 @@ test("SDK projection persists accepted membership and derives aligned presence/n
       }),
     );
     assert.deepEqual(view(f.room).player_ids, [f.host, f.guest]);
-    assert.equal(
-      await sessions.project(f.lease, 1, {
-        state: "playing",
-        participants: [f.guest, f.guest, f.teacher, f.wrong],
-      }),
-      true,
-    );
+    const projected = await sessions.projectSnapshot(f.lease, 1, {
+      state: "playing",
+      participants: [f.guest, f.guest, f.teacher, f.wrong],
+    });
     let s = view(f.room);
+    assert.deepEqual(projected, {
+      id: f.room,
+      host_id: f.guest,
+      host_name: "Guest",
+      status: "playing",
+      connected_player_ids: [f.guest],
+      connected_player_names: ["Guest"],
+      voxel_presence_expires_at: s.voxel_presence_expires_at,
+    });
+    assert.equal(await sessions.projectSnapshot(f.lease, 1, { state: "paused", participants: [] }), false);
     assert.deepEqual(s.connected_player_ids, [f.guest]);
     assert.deepEqual(s.connected_player_names, ["Guest"]);
     assert.equal(s.host_id, f.guest);
@@ -445,8 +452,7 @@ test(
       );
     } finally {
       for (const p of probes) p.socket.close();
-      await gateway.close();
-      await wire.close();
+      await wire.close(() => gateway.close());
     }
   },
 );

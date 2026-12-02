@@ -1,3 +1,4 @@
+import { SESSION_PROJECTION_PROTOCOL } from "../shared/protocol.ts";
 import { updateClock } from './update-clock.ts';
 import { InputRecovery } from './input-recovery.ts';
 import { ConnectionRetry, retryableAdmission } from './connection-retry.ts';
@@ -113,6 +114,8 @@ export type RuntimeOptions = {
   autoEnter?: boolean;
   /** Persisted chat changed, or a new connection needs a fresh chat read. */
   onChatChanged?: () => void;
+  onSessionConnected?: () => void;
+  onSessionProjection?: (value: Record<string, unknown>) => void;
   onDiagnostic?: (
     operation: string,
     reason: string,
@@ -509,6 +512,11 @@ export async function mountVoxel(
     }
   };
   const handle = (event: ServerMessage) => {
+    if (event.type === 'session_projection') {
+      options.onSessionProjection?.(event.projection);
+      return;
+    }
+    if (event.type === 'welcome') options.onSessionConnected?.();
     if (event.type === 'chat_changed' || event.type === 'welcome') options.onChatChanged?.();
     if (event.type === 'chat_changed') return;
     if (event.type === 'persistence') {
@@ -1014,7 +1022,7 @@ export async function mountVoxel(
           retryable: false,
         });
       lastReceived = performance.now();
-      const ws = new WebSocket(options.socketUrl);
+      const ws = new WebSocket(options.socketUrl, SESSION_PROJECTION_PROTOCOL);
       socket = ws;
       ws.binaryType = 'arraybuffer';
       ws.onopen = () => {

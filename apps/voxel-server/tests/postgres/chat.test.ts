@@ -519,7 +519,6 @@ test("real SDK/native worker chat requires a live participant, recovers one lost
     );
   } finally {
     for (const p of probes) p.socket.terminate();
-    await gateway.close();
-    await wire.close();
+    await wire.close(() => gateway.close());
   }
 });

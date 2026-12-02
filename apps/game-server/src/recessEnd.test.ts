@@ -35,6 +35,39 @@ describe("recessEndSweep", () => {
     expect(allowedDisconnect).not.toHaveBeenCalled();
   });
 
+  it("uses refreshed account and class policy for players already connected", async () => {
+    const emit = jest.fn();
+    const disconnect = jest.fn();
+    const invalidateAuth = jest.fn();
+    const unchangedDisconnect = jest.fn();
+    const io: RecessIoShape = {
+      in: jest.fn().mockReturnValue({ fetchSockets: async () => [
+        { data: { role: "kid", grade: "ב", gender: "boy", userId: "moved" }, emit, disconnect },
+        { data: { role: "teacher", grade: "א", gender: "girl", userId: "demoted" }, emit, disconnect },
+        { data: { role: "teacher", userId: "disabled" }, emit, disconnect },
+        { data: { role: "kid", grade: "א", gender: "girl", userId: "unchanged" }, emit, disconnect: unchangedDisconnect },
+      ] }),
+    };
+    const result = await recessEndSweep(createRecessSweepState(), {
+      io,
+      refreshProfiles: async () => new Map([
+        ["moved", { role: "kid", is_active: true, grade: "א", gender: "boy" }],
+        ["demoted", { role: "kid", is_active: true, grade: "א", gender: "girl" }],
+        ["disabled", { role: "teacher", is_active: false, grade: null, gender: "girl" }],
+        ["unchanged", { role: "kid", is_active: true, grade: "א", gender: "girl" }],
+      ]),
+      invalidateAuth,
+      isKidAllowed: async () => true,
+      rooms: () => [room("changes")],
+    });
+    expect(result.evictedUserIds).toEqual(["moved", "demoted", "disabled"]);
+    expect(emit).toHaveBeenCalledWith("ROOM_EVENT", { sessionId: "changes", kind: "ACCESS_REVOKED" });
+    expect(invalidateAuth).toHaveBeenCalledWith("moved");
+    expect(invalidateAuth).toHaveBeenCalledWith("demoted");
+    expect(invalidateAuth).toHaveBeenCalledWith("disabled");
+    expect(unchangedDisconnect).not.toHaveBeenCalled();
+  });
+
   it("does not touch classroom drawing rooms", async () => {
     const disconnect = jest.fn();
     const io: RecessIoShape = { in: jest.fn() };

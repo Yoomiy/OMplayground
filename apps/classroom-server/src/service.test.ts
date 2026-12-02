@@ -76,9 +76,11 @@ async function fixture(background = false) {
     body: any;
     query: string;
   }> = [];
+  let closureJob: Record<string, unknown> | undefined;
   let failReadiness = false;
   let failMedia = false;
   let failAttendance = false;
+  let hasOpenMeeting = false;
   let blockAttendance: Promise<void> | undefined;
   let attendanceEntered: () => void = () => {};
   const logEntries: unknown[] = [];
@@ -144,17 +146,30 @@ async function fixture(background = false) {
     }
     const table = url.pathname.slice("/rest/v1/".length);
     if (table.startsWith("rpc/")) {
+      if (table === "rpc/claim_classroom_close_job") {
+        reply(closureJob ? [closureJob] : []);
+        return;
+      }
       if (table === "rpc/patch_classroom_session_settings") {
         Object.assign(room.settings, body.p_patch);
         reply(room.settings);
         return;
       }
-      if (table === "rpc/record_classroom_attendance_event" && failAttendance) {
-        res.statusCode = 503;
-        reply({ code: "UNAVAILABLE" });
-        return;
+      if (table === "rpc/record_classroom_attendance_event") {
+        if (failAttendance) {
+          res.statusCode = 503;
+          reply({ code: "UNAVAILABLE" });
+          return;
+        }
+        if (body.p_event_type === "room_finished") hasOpenMeeting = false;
       }
       reply(null);
+      return;
+    }
+    if (table === "classroom_close_jobs") {
+      if (req.method === "DELETE") closureJob = undefined;
+      else if (closureJob) Object.assign(closureJob, body);
+      reply({ classroom_id: room.id });
       return;
     }
     if (table === "classroom_sessions") {
@@ -170,6 +185,10 @@ async function fixture(background = false) {
         return;
       }
       if (req.method === "PATCH") {
+        if (body.status === "ended" && room.status === "active") closureJob = {
+          classroom_id: room.id, room_code: room.room_code, claim_id: "claim", ended_at: body.ended_at,
+          board_closed: false, participants_evicted: false, media_deleted: false, attendance_finalized: false, attempts: 0,
+        };
         Object.assign(room, body);
         reply([room]);
         return;
@@ -189,6 +208,10 @@ async function fixture(background = false) {
     }
     if (table === "admin_profiles") {
       reply([{ id: teacher, full_name: "Admin duplicate" }]);
+      return;
+    }
+    if (table === "classroom_meetings" && url.searchParams.get("select") === "livekit_room_sid") {
+      reply(hasOpenMeeting ? [{ livekit_room_sid: "RM_fixture" }] : []);
       return;
     }
     if (table === "game_sessions") {
@@ -249,9 +272,10 @@ async function fixture(background = false) {
     failMedia: () => {
       failMedia = true;
     },
-    failAttendance: () => {
-      failAttendance = true;
+    failAttendance: (fail = true) => {
+      failAttendance = fail;
     },
+    openAttendance: () => { hasOpenMeeting = true; },
     holdAttendance: () => {
       let release!: () => void, entered!: () => void;
       blockAttendance = new Promise<void>((resolve) => {
@@ -764,6 +788,42 @@ test("teacher settings and presenter transfer enforce live permissions; ending c
       ),
     ).toBe(true);
     await post("classroom-token", { roomCode: "ROOM" }).expect(404);
+  } finally {
+    await f.close();
+  }
+});
+
+test("a classroom close retries attendance with the original ending time", async () => {
+  const f = await fixture(true);
+  f.openAttendance();
+  f.failAttendance();
+  jest.spyOn(RoomServiceClient.prototype, "listRooms").mockResolvedValue([]);
+  jest.spyOn(RoomServiceClient.prototype, "listParticipants").mockResolvedValue([]);
+  jest.spyOn(RoomServiceClient.prototype, "sendData").mockResolvedValue({} as never);
+  const deleteRoom = jest.spyOn(RoomServiceClient.prototype, "deleteRoom").mockResolvedValue({} as never);
+  const jobDeletes = () => f.calls.filter((call) => call.path === "/rest/v1/classroom_close_jobs" && call.method === "DELETE");
+  try {
+    await request(f.service.app)
+      .post("/rtc/classroom-end")
+      .set("Authorization", "Bearer teacher-token")
+      .send({ roomCode: "ROOM" })
+      .expect(200);
+    expect(f.room.status).toBe("ended");
+    expect(jobDeletes()).toHaveLength(0);
+    const queued = await f.client.rpc("claim_classroom_close_job");
+    expect(queued.data?.[0]).toMatchObject({ media_deleted: true, attendance_finalized: false, attempts: 1 });
+    f.failAttendance(false);
+    await f.service.listen();
+    const retryDeadline = Date.now() + 2000;
+    while (!jobDeletes().length && Date.now() < retryDeadline)
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(jobDeletes()).toHaveLength(1);
+    expect(deleteRoom).toHaveBeenCalledTimes(1);
+    const finalizations = f.calls.filter((call) =>
+      call.path === "/rest/v1/rpc/record_classroom_attendance_event" && call.body.p_event_type === "room_finished",
+    );
+    expect(finalizations).toHaveLength(2);
+    expect(finalizations[1]?.body.p_occurred_at).toBe(queued.data?.[0].ended_at);
   } finally {
     await f.close();
   }

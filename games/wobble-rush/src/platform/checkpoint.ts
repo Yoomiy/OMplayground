@@ -4,7 +4,7 @@ import type { PlatformMember } from "../shared/platform-protocol"
 import type { RaceResult, RoomState } from "../shared/room-types"
 import { AdmissionError } from "./admission"
 
-export const SAVE_TTL_MS = 24 * 60 * 60_000
+export const SAVE_TTL_MS = 30 * 24 * 60 * 60_000
 export interface Checkpoint {
   version: 1
   protocol: typeof ACTION_PROTOCOL

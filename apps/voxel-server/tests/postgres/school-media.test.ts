@@ -127,8 +127,7 @@ test(
       );
     } finally {
       for (const probe of probes) probe.socket.terminate();
-      await gateway.close();
-      await wire.close();
+      await wire.close(() => gateway.close());
     }
   },
 );

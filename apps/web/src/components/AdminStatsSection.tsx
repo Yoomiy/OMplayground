@@ -1,3 +1,4 @@
+import { legacyPolling } from "@/lib/realtimeRefresh";
 import { useCallback, useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import {
@@ -150,6 +151,7 @@ export function AdminStatsSection() {
     : [];
   const selectedSessions = selectedGame ? sessionsByGame[selectedGame.id] ?? emptyGameSessions : emptyGameSessions;
 
+  const [checkedAt, setCheckedAt] = useState<number>();
   const refresh = useCallback(async () => {
     setLoading(true);
     setErr(null);
@@ -161,6 +163,7 @@ export function AdminStatsSection() {
         return;
       }
       setStats(await fetchFederatedAdminStats(token));
+      setCheckedAt(Date.now());
     } catch {
       setErr("לא ניתן לטעון סטטיסטיקות מהשרתים");
     } finally {
@@ -170,6 +173,7 @@ export function AdminStatsSection() {
 
   useEffect(() => {
     void refresh();
+    if (!legacyPolling("admin")) return;
     let timer = setInterval(() => void refresh(), 15_000);
 
     const handleVisibility = () => {
@@ -215,6 +219,7 @@ export function AdminStatsSection() {
         >
           {loading ? "מרענן…" : "רענון"}
         </button>
+        {checkedAt !== undefined && <time dateTime={new Date(checkedAt).toISOString()}>{new Date(checkedAt).toLocaleTimeString("he-IL")}</time>}
       </div>
 
       {err ? <p className="text-sm text-rose-600 dark:text-rose-400">{err}</p> : null}

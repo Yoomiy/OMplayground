@@ -675,6 +675,7 @@ export function mountVoxel(host, options) {
     name: "ניהול חדר",
     exact: true,
   });
+  await privacy.getByRole("button", { name: "טען הגדרות חדר", exact: true }).click();
   await privacy.getByText("חדר פתוח", { exact: true }).waitFor();
   await privacy
     .getByText("לא ניתן לטעון את פרטיות החדר כרגע.", { exact: true })

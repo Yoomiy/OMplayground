@@ -38,18 +38,19 @@ The catalog migration exposes the game in its target database. Apply schema chan
 ## Saves, shutdown and recovery
 
 Supabase stores session boundaries/results and signed checkpoints, not physics
-ticks. Saved score/time/roster/team/bot state remains resumable for 24 hours;
+ticks. Saved score/time/roster/team/bot state remains resumable for 30 days;
 restoration creates a fresh kickoff and pauses until resumed. The main app's
 cleanup expires old paused sessions. Runtime rooms and sockets live only in
 process memory. Explicit stop instead saves a completed session with final score,
 remaining match time, teams, bot count and stop metadata; it is not a resumable
-pause. Session records remain in the database.
+pause. Completed gameplay state is cleared after 24 hours. Session records and
+scores remain in the database.
 
 Eligibility is rechecked every 15 seconds using the current Jerusalem time and
 each child's class schedule. When one child's recess ends, only that child is
 removed while eligible players continue. When no eligible human remains, the
 room pauses, saves its signed checkpoint to Supabase and releases memory once
-empty. Its roster can return during an allowed recess within the 24-hour
+empty. Its roster can return during an allowed recess within the 30-day
 retention window. Recovery starts paused at a fresh kickoff with saved score,
 time and teams. Schedule configuration reads are cached for 15 seconds; access
 decisions are evaluated afresh, including schedule boundaries.
