@@ -395,6 +395,7 @@ export const ClassroomPresentationPublisher = forwardRef<ClassroomPresentationPu
   const selected = useMemo(() => materials.find((material) => material.id === selectedId) ?? null, [materials, selectedId]);
   const selectedRef = useRef<ClassroomMaterialRecord | null>(null);
   selectedRef.current = selected;
+  const visual = selected?.kind === "document" || selected?.kind === "image";
   const width = showBoard ? `${presentationPercent}%` : "100%";
 
   useEffect(() => {
@@ -427,10 +428,10 @@ export const ClassroomPresentationPublisher = forwardRef<ClassroomPresentationPu
     setViewportUi(viewport);
   }, [selected?.id]);
 
-  const setSlideFocusMode = (focused: boolean) => {
+  const setSlideFocusMode = useCallback((focused: boolean) => {
     slideFocusRef.current = focused;
     setSlideFocus(focused);
-  };
+  }, []);
 
   const persistLibraryState = useCallback((nextSelectedId: string | null, desiredVisible: boolean) => {
     void saveClassroomLibraryState({
@@ -1325,58 +1326,62 @@ export const ClassroomPresentationPublisher = forwardRef<ClassroomPresentationPu
     pinchRef.current = null;
   };
 
-  const handleWheel = (event: React.WheelEvent<HTMLCanvasElement>) => {
-    const dimensions = presentationDimensions();
-    if (!dimensions) return;
-    event.preventDefault();
-    setSlideFocusMode(false);
-    const multiplier = event.deltaMode === WheelEvent.DOM_DELTA_LINE
-      ? 16
-      : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
-        ? event.currentTarget.clientHeight
-        : 1;
-    const deltaX = event.deltaX * multiplier;
-    const deltaY = event.deltaY * multiplier;
-    if (event.ctrlKey || event.metaKey) {
-      const point = pointOnCanvas(event.currentTarget, event.clientX, event.clientY);
-      const factor = Math.exp(-deltaY * 0.002);
-      const before = viewportTargetRef.current;
-      const zoomed = zoomPresentationAt(
-        viewportTargetRef.current,
-        viewportTargetRef.current.zoom * factor,
-        point.x,
-        point.y,
-        dimensions
-      );
-      if (selected?.kind === "document") {
-        const ratio = zoomed.zoom / before.zoom;
-        setDocumentScrollTarget(documentScrollTargetRef.current
-          + ((point.y - dimensions.canvasHeight / 2) * (ratio - 1)) / documentStride(documentRef.current, documentScrollTargetRef.current, dimensions.canvasWidth, dimensions.canvasHeight, zoomed.zoom));
-        setViewportTarget({ ...zoomed, panY: 0 });
-      } else {
-        setViewportTarget(zoomed);
-      }
-      return;
-    }
+  useEffect(() => {
+    if (!canPresent || !visible || !visual) return;
+    const canvas = displayCanvasRef.current;
+    if (!canvas) return;
 
-    const before = viewportTargetRef.current;
-    if (selected?.kind === "document") {
-      setViewportTarget({ ...before, panX: before.panX - deltaX, panY: 0 });
-      setDocumentScrollTarget(scrollDocumentByPixels(
-        documentScrollTargetRef.current,
-        deltaY,
-        documentStride(documentRef.current, documentScrollTargetRef.current, dimensions.canvasWidth, dimensions.canvasHeight, before.zoom),
-        selected.documentManifest?.pageCount ?? 1
-      ));
-      return;
-    }
-    const next = clampPresentationViewport({
-      ...before,
-      panX: before.panX - deltaX,
-      panY: before.panY - deltaY
-    }, dimensions);
-    setViewportTarget(next);
-  };
+    const handleWheel = (event: WheelEvent) => {
+      const dimensions = presentationDimensions();
+      if (!dimensions) return;
+      event.preventDefault();
+      setSlideFocusMode(false);
+      const material = selectedRef.current;
+      const multiplier = event.deltaMode === WheelEvent.DOM_DELTA_LINE
+        ? 16
+        : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+          ? canvas.clientHeight
+          : 1;
+      const deltaX = event.deltaX * multiplier;
+      const deltaY = event.deltaY * multiplier;
+      const before = viewportTargetRef.current;
+      if (event.ctrlKey || event.metaKey) {
+        const point = pointOnCanvas(canvas, event.clientX, event.clientY);
+        const factor = Math.exp(-deltaY * 0.002);
+        const zoomed = zoomPresentationAt(before, before.zoom * factor, point.x, point.y, dimensions);
+        if (material?.kind === "document") {
+          const ratio = zoomed.zoom / before.zoom;
+          setDocumentScrollTarget(documentScrollTargetRef.current
+            + ((point.y - dimensions.canvasHeight / 2) * (ratio - 1)) / documentStride(documentRef.current, documentScrollTargetRef.current, dimensions.canvasWidth, dimensions.canvasHeight, zoomed.zoom));
+          setViewportTarget({ ...zoomed, panY: 0 });
+        } else {
+          setViewportTarget(zoomed);
+        }
+        return;
+      }
+
+      if (material?.kind === "document") {
+        setViewportTarget({ ...before, panX: before.panX - deltaX, panY: 0 });
+        setDocumentScrollTarget(scrollDocumentByPixels(
+          documentScrollTargetRef.current,
+          deltaY,
+          documentStride(documentRef.current, documentScrollTargetRef.current, dimensions.canvasWidth, dimensions.canvasHeight, before.zoom),
+          material.documentManifest?.pageCount ?? 1
+        ));
+        return;
+      }
+      const next = clampPresentationViewport({
+        ...before,
+        panX: before.panX - deltaX,
+        panY: before.panY - deltaY
+      }, dimensions);
+      setViewportTarget(next);
+    };
+
+    // The canvas owns scrolling and zooming. React's onWheel listener is passive.
+    canvas.addEventListener("wheel", handleWheel, { passive: false });
+    return () => canvas.removeEventListener("wheel", handleWheel);
+  }, [canPresent, visible, visual, presentationDimensions, setDocumentScrollTarget, setSlideFocusMode, setViewportTarget]);
 
   const zoomFromCenter = (factor: number) => {
     const dimensions = presentationDimensions();
@@ -1462,7 +1467,6 @@ export const ClassroomPresentationPublisher = forwardRef<ClassroomPresentationPu
   if (!canPresent) return null;
 
   const SelectedIcon = selected ? iconFor(selected.kind) : Presentation;
-  const visual = selected?.kind === "document" || selected?.kind === "image";
 
   return <>
     <input ref={fileInputRef} type="file" accept="application/pdf,.ppt,.pptx,image/*,video/*,audio/*" className="hidden" onChange={(event) => {
@@ -1548,7 +1552,6 @@ export const ClassroomPresentationPublisher = forwardRef<ClassroomPresentationPu
           onPointerMove={handlePointerMove}
           onPointerUp={endPointerInteraction}
           onPointerCancel={endPointerInteraction}
-          onWheel={handleWheel}
           onDoubleClick={(event) => {
             const dimensions = presentationDimensions();
             if (!dimensions) return;
