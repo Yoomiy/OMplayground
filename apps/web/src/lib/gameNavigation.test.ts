@@ -35,7 +35,9 @@ describe("accepted invitation entry", () => {
 describe("navigation activity classification", () => {
   it("keeps classroom work separate from room inspection", () => {
     expect(gameActivityForPath("/classroom/class-code")).toEqual({ phase: "classroom" });
+    expect(gameActivityForPath("/Classroom/class-code/")).toEqual({ phase: "classroom" });
     expect(gameActivityForPath("/classroom-ended")).toEqual({ phase: "classroom" });
+    expect(gameActivityForPath("/classroom-ended/")).toEqual({ phase: "classroom" });
   });
   it("only inspects multiplayer room routes", () => {
     expect(gameActivityForPath("/play/room-id")).toEqual({ sessionId: "room-id", phase: "unknown" });

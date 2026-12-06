@@ -7,6 +7,7 @@ import { useInbox } from "@/hooks/useInbox";
 import { InboxPanel } from "./InboxPanel";
 import { claimMessageAlert, clearMessageAlerts } from "@/lib/messageNotifications";
 import { roleLabel, type Message } from "@/lib/directMessages";
+import { gameActivityForPath } from "@/lib/gameNavigation";
 
 // Cross-tab notification coordination is optional and may outlive a widget cleanup.
 function publish(channel: BroadcastChannel | null, message: unknown) {
@@ -21,6 +22,7 @@ export function GlobalMessages() {
   const { user } = useAuth(),
     inbox = useInbox(),
     location = useLocation();
+  const inClassroom = gameActivityForPath(location.pathname).phase === "classroom";
   const navigate = useNavigate();
   const [fullscreenHost, setFullscreenHost] = useState<HTMLElement | null>(null);
   useEffect(() => {
@@ -111,6 +113,10 @@ export function GlobalMessages() {
     };
   }, [user?.id]);
   useEffect(() => {
+    if (inClassroom) {
+      if (inbox.open) inbox.setOpen(false);
+      return;
+    }
     const node = dialog.current;
     if (!node) return;
     if (inbox.open) {
@@ -119,7 +125,7 @@ export function GlobalMessages() {
       window.dispatchEvent(new Event("blur"));
       if (!node.open) node.showModal();
     } else if (node.open) node.close();
-  }, [inbox.open, location.pathname]);
+  }, [inClassroom, inbox.open, inbox.setOpen, location.pathname]);
   useEffect(() => {
     if (!user) return;
     publish(channelRef.current, { type: "probe" });
@@ -193,7 +199,7 @@ export function GlobalMessages() {
       setNotice("התראות דפדפן אינן זמינות כאן");
     }
   }
-  if (!user) return null;
+  if (!user || inClassroom) return null;
   return (
     <>
       {createPortal(

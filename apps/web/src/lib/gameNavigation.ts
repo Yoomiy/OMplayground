@@ -6,7 +6,7 @@ export function gameActivityForPath(pathname: string): { sessionId?: string; pha
   if (/^\/play(?:\/|$)/.test(pathname))
     return { sessionId: pathname.split("/")[2] || undefined, phase: "unknown" };
   if (/^\/solo(?:\/|$)/.test(pathname)) return { phase: "solo" };
-  if (/^\/classroom(?:\/|$)/.test(pathname) || pathname === "/classroom-ended") return { phase: "classroom" };
+  if (/^\/classroom(?:\/|$)/i.test(pathname) || /^\/classroom-ended\/*$/i.test(pathname)) return { phase: "classroom" };
   return { phase: "none" };
 }
 
