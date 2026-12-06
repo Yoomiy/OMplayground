@@ -61,8 +61,8 @@ function formatDuration(seconds: number): string {
 }
 
 function roleLabel(roles: string[]): string {
-  if (roles.includes("host")) return "מארח";
-  if (roles.includes("cohost")) return "מארח-שותף";
+  if (roles.includes("host")) return "מנחה";
+  if (roles.includes("cohost")) return "מנחה שותף";
   return "משתתף";
 }
 
@@ -270,7 +270,7 @@ export function ClassroomAdminExplorer() {
         <option value="ended">כיתות שנסגרו</option>
       </select>
       <form onSubmit={(event) => { event.preventDefault(); applySearch(); }} className="flex min-w-[16rem] flex-1 gap-2">
-        <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="חיפוש שם, קוד או מארח…" className={cn(kidFieldInputClass, "min-h-9 flex-1 rounded-lg border-slate-300 dark:border-white/10 bg-white dark:bg-white/5 py-1.5 text-sm text-slate-900 dark:text-white shadow-sm")} />
+        <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="חיפוש שם, קוד או מנחה…" className={cn(kidFieldInputClass, "min-h-9 flex-1 rounded-lg border-slate-300 dark:border-white/10 bg-white dark:bg-white/5 py-1.5 text-sm text-slate-900 dark:text-white shadow-sm")} />
         <button className="rounded-lg border border-slate-200 dark:border-transparent bg-slate-100 hover:bg-slate-200 dark:bg-white/10 dark:hover:bg-white/15 px-3 text-xs font-bold text-slate-700 dark:text-white shadow-sm">חפש</button>
       </form>
     </div>
@@ -281,7 +281,7 @@ export function ClassroomAdminExplorer() {
           <tr>
             <th className="p-3 whitespace-nowrap">כיתה</th>
             <th className="p-3 whitespace-nowrap">סטטוס</th>
-            <th className="p-3 whitespace-nowrap">מארח / שותפים</th>
+            <th className="p-3 whitespace-nowrap">מנחה / שותפים</th>
             <th className="p-3 whitespace-nowrap">שימוש אחרון</th>
             <th className="p-3 text-center whitespace-nowrap">מפגשים</th>
             <th className="p-3 text-center whitespace-nowrap">משתתפים</th>
@@ -323,7 +323,7 @@ export function ClassroomAdminExplorer() {
                     {record.liveParticipantCount} מחוברים
                   </span>
                   <div className="mt-1 text-[11px] text-slate-500 dark:text-white/50 whitespace-nowrap">
-                    {record.liveHostConnected ? "המארח מחובר" : "המארח לא מחובר"}
+                    {record.liveHostConnected ? "המנחה מחובר" : "המנחה לא מחובר"}
                     {record.liveCohostCount ? ` · ${record.liveCohostCount} שותפים מחוברים` : ""}
                   </div>
                 </div>
@@ -418,7 +418,7 @@ export function ClassroomAdminExplorer() {
       <aside className="h-full w-full overflow-y-auto border-r border-slate-200 dark:border-indigo-500/30 bg-white dark:bg-slate-950 p-5 shadow-2xl md:max-w-2xl text-slate-800 dark:text-slate-100" onClick={(event) => event.stopPropagation()} aria-label="פרטי כיתה">
         {detailLoading && !detail ? <p className="text-sm font-bold text-slate-500 dark:text-white/50">טוען פרטים…</p> : detail ? <div className="space-y-3">
           <div className="flex flex-wrap items-start justify-between gap-2"><div><h3 className="font-black text-slate-900 dark:text-white">{detail.classroom.title}</h3><p className="text-xs font-bold text-slate-500 dark:text-white/50">נוצרה: {formatDate(detail.classroom.created_at)}</p></div><button onClick={closeDetail} className="rounded-lg border border-slate-200 dark:border-transparent bg-slate-100 dark:bg-white/10 px-3 py-1.5 text-xs font-bold text-slate-700 dark:text-white/70 hover:bg-slate-200 dark:hover:bg-white/15">סגור פרטים</button></div>
-          <p className="text-xs text-slate-600 dark:text-white/60">מארח: {detail.classroom.teacher_name} · שותפים רשומים: {detail.delegates.filter((delegate) => delegate.is_active).map((delegate) => delegate.display_name).join(", ") || "ללא"}</p>
+          <p className="text-xs text-slate-600 dark:text-white/60">מנחה: {detail.classroom.teacher_name} · שותפים רשומים: {detail.delegates.filter((delegate) => delegate.is_active).map((delegate) => delegate.display_name).join(", ") || "ללא"}</p>
           {!detail.livePresenceKnown ? <p className="rounded-lg border border-amber-300 dark:border-amber-500/25 bg-amber-50 dark:bg-amber-500/10 p-2 text-xs font-bold text-amber-800 dark:text-amber-100">לא ניתן לאמת כרגע מי מחובר. ההיסטוריה עדיין זמינה.</p> : null}
           {detail.meetings.length ? detail.meetings.map((meeting) => {
             const people = meetingParticipants.get(meeting.id) ?? [];

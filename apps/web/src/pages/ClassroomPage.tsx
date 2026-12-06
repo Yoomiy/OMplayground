@@ -26,6 +26,7 @@ import {
 } from "@/components/ClassroomPresentationPublisher";
 import { ClassroomPresentationReceiver } from "@/components/ClassroomPresentationReceiver";
 import { ClassroomSignInDialog } from "@/components/ClassroomSignInDialog";
+import { ClassroomSidePanel } from "@/components/ClassroomSidePanel";
 import {
   ClassroomCameraRail,
   type ClassroomCameraParticipant
@@ -319,8 +320,12 @@ export function ClassroomPage() {
   const showChatRef = useRef(false);
   const [unreadChatCount, setUnreadChatCount] = useState(0);
   const [showParticipants, setShowParticipants] = useState(false);
+  const [participantPanelSize, setParticipantPanelSize] = useState({ width: 320, height: 240 });
+  const [chatPanelSize, setChatPanelSize] = useState({ width: 320, height: 240 });
   const [inviteCopied, setInviteCopied] = useState(false);
   const [isCameraResizing, setIsCameraResizing] = useState(false);
+  const classroomLayoutRef = useRef<HTMLDivElement>(null);
+  const [classroomLayoutHeight, setClassroomLayoutHeight] = useState(0);
   const cameraStageRef = useRef<HTMLDivElement>(null);
   const [cameraStageSize, setCameraStageSize] = useState({ width: 0, height: 0 });
   const [viewportSize, setViewportSize] = useState(() => ({
@@ -359,14 +364,23 @@ export function ClassroomPage() {
 
   useEffect(() => {
     const stage = cameraStageRef.current;
-    if (!stage || typeof ResizeObserver === "undefined") return;
+    const layout = classroomLayoutRef.current;
+    if (!stage || !layout || typeof ResizeObserver === "undefined") return;
     const updateStageSize = () => {
       const next = { width: stage.clientWidth, height: stage.clientHeight };
       setCameraStageSize((current) => current.width === next.width && current.height === next.height ? current : next);
     };
+    const updateLayoutHeight = () => setClassroomLayoutHeight(layout.clientHeight);
     updateStageSize();
-    const observer = new ResizeObserver(updateStageSize);
+    updateLayoutHeight();
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.target === stage) updateStageSize();
+        if (entry.target === layout) updateLayoutHeight();
+      }
+    });
     observer.observe(stage);
+    observer.observe(layout);
     return () => observer.disconnect();
   }, [connState]);
 
@@ -1066,7 +1080,7 @@ export function ClassroomPage() {
                   drawSocketRef.current.emit("CLASSROOM_WHITEBOARD_POLICY_REFRESH", { sessionId: currentSessionId });
                 }
               })
-              .catch(() => setConnError("לא ניתן לשמור את הרשאת המארח."));
+              .catch(() => setConnError("לא ניתן לשמור את הרשאת המנחה."));
             return;
           }
 
@@ -1659,6 +1673,7 @@ export function ClassroomPage() {
 
   const drawingMode = useMemo(() => ({
     kind: "canonical" as const,
+    defaultTextAlign: "right" as const,
     initialSync: boardInitialYjsUpdate && boardInitialYjsSyncToken
       ? { update: boardInitialYjsUpdate, token: boardInitialYjsSyncToken }
       : null,
@@ -2026,13 +2041,13 @@ export function ClassroomPage() {
   // HOST ACTION: Grant Host Status
   const grantHostStatus = async (identity: string) => {
     if (!room || !canManageCohosts || cohostGrantPendingIdentity) return;
-    if (!window.confirm("להעניק סמכויות מארח מלאות למשתתף זה?")) return;
+    if (!window.confirm("להעניק סמכויות מנחה מלאות למשתתף זה?")) return;
     setCohostGrantPendingIdentity(identity);
     try {
       const response = await classroomRequest("/rtc/classroom-promote", { roomCode, targetIdentity: identity });
       const body = await response.json().catch(() => ({}));
       if (!response.ok || typeof body.delegateId !== "string") {
-        setConnError(body.message || "לא ניתן להעניק סמכויות מארח.");
+        setConnError(body.message || "לא ניתן להעניק סמכויות מנחה.");
         return;
       }
       setParticipants((current) => current.map((participant) =>
@@ -2051,24 +2066,24 @@ export function ClassroomPage() {
       setClassroomNotice({
         type: "success",
         text: body.reusedActiveDelegate
-          ? "הרשאת המארח-השותף שוחזרה בהצלחה."
-          : "הרשאת המארח-השותף הוענקה בהצלחה."
+          ? "הרשאת המנחה השותף שוחזרה בהצלחה."
+          : "הרשאת המנחה השותף הוענקה בהצלחה."
       });
       if (drawSocketRef.current && drawSessionId) {
         drawSocketRef.current.emit("CLASSROOM_WHITEBOARD_POLICY_REFRESH", { sessionId: drawSessionId });
       }
     } catch {
-      setConnError("לא ניתן להעניק סמכויות מארח.");
+      setConnError("לא ניתן להעניק סמכויות מנחה.");
     } finally {
       setCohostGrantPendingIdentity(null);
     }
   };
 
   const revokeDelegatedCohost = async (delegateId: string) => {
-    if (!canManageCohosts || !window.confirm("להסיר את הרשאות המארח-השותף? המשתתף/ת יישאר/תישאר בכיתה.")) return;
+    if (!canManageCohosts || !window.confirm("להסיר את הרשאות המנחה השותף? המשתתף/ת יישאר/תישאר בכיתה.")) return;
     const response = await classroomRequest("/rtc/classroom-cohost/revoke", { roomCode, delegateId });
     if (!response.ok) {
-      setConnError("לא ניתן להסיר את הרשאות המארח-השותף.");
+      setConnError("לא ניתן להסיר את הרשאות המנחה השותף.");
       return;
     }
     if (drawSocketRef.current && drawSessionId) {
@@ -2287,9 +2302,18 @@ export function ClassroomPage() {
   const showSignIn = !authLoading && !user;
   const canStartJoining = !authLoading && !checkingSpectator && connState === "disconnected";
   const classroomTitle = sessionData?.title || "כיתה וירטואלית";
+  const panelsStacked = viewportSize.width < 768;
+  const panelAxis = panelsStacked ? "height" : "width";
+  const openPanelCount = Number(showParticipants) + Number(showChat);
+  const panelSpace = panelsStacked
+    ? (classroomLayoutHeight || viewportSize.height) * 0.7
+    : viewportSize.width - 300;
+  const maxPanelSize = Math.min(480, Math.floor(panelSpace / Math.max(1, openPanelCount)));
+  const minPanelSize = Math.min(maxPanelSize, panelsStacked ? 170 : 224);
+  const clampPanelSize = (size: number) => Math.min(maxPanelSize, Math.max(minPanelSize, size));
 
   return (
-    <div className="min-h-screen h-screen supports-[height:100dvh]:h-dvh bg-slate-100 text-slate-800 dark:bg-slate-950 dark:text-slate-100 flex flex-col font-sans overflow-hidden" dir="rtl">
+    <div className="h-screen supports-[height:100dvh]:h-dvh bg-slate-100 text-slate-800 dark:bg-slate-950 dark:text-slate-100 flex flex-col font-sans overflow-hidden" dir="rtl">
       <style>{`
         #feedback-trigger-btn,
         button#feedback-trigger-btn {
@@ -2308,7 +2332,7 @@ export function ClassroomPage() {
               {classroomTitle}
               {isHost && (
                 <span className="rounded-md bg-amber-100 dark:bg-amber-500/20 border border-amber-300 dark:border-amber-500/30 px-2 py-0.5 text-xs font-bold text-amber-800 dark:text-amber-300 flex items-center gap-1">
-                  <Crown className="size-3" /> מורה 
+                  <Crown className="size-3" /> מנחה
                 </span>
               )}
               {isStealthAdmin && (
@@ -2318,7 +2342,7 @@ export function ClassroomPage() {
               )}
             </h1>
             <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              מורה: {sessionData?.teacher_name}
+              מנחה: {sessionData?.teacher_name}
             </p>
           </div>
         </div>
@@ -2585,10 +2609,10 @@ export function ClassroomPage() {
 
       {/* CONNECTED CLASSROOM MAIN VIEW */}
       {connState === "connected" && (
-        <div className="flex-1 min-h-0 min-w-0 flex flex-row-reverse overflow-hidden relative">
+        <div ref={classroomLayoutRef} className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:flex-row">
           
           {/* MAIN CLASSROOM WORKSPACE */}
-          <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden bg-slate-50/70 dark:bg-slate-950/90 p-3 gap-3">
+          <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden bg-slate-50/70 dark:bg-slate-950/90 p-3 gap-3 md:order-last">
             
             {/* DYNAMIC CAMERAS CONTAINER & MAIN CONTENT */}
             <div ref={cameraStageRef} className={cn("flex-1 min-h-0 min-w-0 flex gap-3 overflow-hidden", focusMode && isMainContentActive ? "flex-row" : "flex-col")}>
@@ -2732,26 +2756,8 @@ export function ClassroomPage() {
               {/* Side Panels Toggles — first in RTL flex layout, so they stay on the right. */}
               <div className="flex items-center gap-2">
                 <button
-                  onClick={() => {
-                    setShowParticipants((current) => !current);
-                    setShowChat(false);
-                  }}
-                  className={cn(
-                    "flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition duration-200 shadow-sm",
-                    showParticipants
-                      ? "bg-indigo-600 text-white"
-                      : "border border-slate-200 dark:border-transparent bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
-                  )}
-                >
-                  <Users className="size-3.5" />
-                  משתתפים ({participants.length})
-                </button>
-
-                <button
-                  onClick={() => {
-                    setShowChat((current) => !current);
-                    setShowParticipants(false);
-                  }}
+                  onClick={() => setShowChat((current) => !current)}
+                  aria-pressed={showChat}
                   className={cn(
                     "relative flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition duration-200 shadow-sm",
                     showChat
@@ -2766,6 +2772,20 @@ export function ClassroomPage() {
                       {totalUnreadChatCount > 99 ? "99+" : totalUnreadChatCount}
                     </span>
                   )}
+                </button>
+
+                <button
+                  onClick={() => setShowParticipants((current) => !current)}
+                  aria-pressed={showParticipants}
+                  className={cn(
+                    "flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition duration-200 shadow-sm",
+                    showParticipants
+                      ? "bg-indigo-600 text-white"
+                      : "border border-slate-200 dark:border-transparent bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                  )}
+                >
+                  <Users className="size-3.5" />
+                  משתתפים ({participants.length})
                 </button>
               </div>
 
@@ -2877,20 +2897,172 @@ export function ClassroomPage() {
             </div>
           </div>
 
-          {/* SIDE PANEL 1: PARTICIPANTS & HOST GLOBAL CONTROLS */}
-          {showParticipants && (
-            <div className="w-80 max-w-[min(20rem,100%)] border-l border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 p-4 flex flex-col gap-4 overflow-y-auto shrink-0 shadow-sm">
-              <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
-                <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
-                  <Users className="size-4 text-indigo-600 dark:text-indigo-400" />
-                  משתתפי הכיתה
-                </h3>
-                <button onClick={() => setShowParticipants(false)} className="text-slate-400 hover:text-slate-700 dark:hover:text-white text-xs font-bold">✕</button>
+          {showChat && (
+            <ClassroomSidePanel
+              id="classroom-chat"
+              title="צ'אט"
+              icon={<MessageSquare className="size-4 text-indigo-600 dark:text-indigo-400" />}
+              stacked={panelsStacked}
+              size={clampPanelSize(chatPanelSize[panelAxis])}
+              minSize={minPanelSize}
+              maxSize={maxPanelSize}
+              onResize={(size) => setChatPanelSize((current) => ({ ...current, [panelAxis]: size }))}
+              onClose={() => setShowChat(false)}
+            >
+              <div className="mt-2 grid shrink-0 grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setChatTab("public")}
+                  className={cn(
+                    "rounded-xl px-2 py-2 text-xs font-black transition",
+                    chatTab === "public"
+                      ? "bg-indigo-600 text-white"
+                      : "bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                  )}
+                >
+                  כיתתי {unreadChatCount > 0 ? `(${unreadChatCount})` : ""}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setChatTab("private")}
+                  className={cn(
+                    "rounded-xl px-2 py-2 text-xs font-black transition",
+                    chatTab === "private"
+                      ? "bg-indigo-600 text-white"
+                      : "bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                  )}
+                >
+                  פרטי {Object.values(unreadPrivateCounts).reduce((sum, count) => sum + count, 0) > 0 ? `(${Object.values(unreadPrivateCounts).reduce((sum, count) => sum + count, 0)})` : ""}
+                </button>
               </div>
 
+              {chatTab === "public" ? (
+                <>
+                  <div className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain p-1 py-2">
+                    {chatMessages.length === 0 ? (
+                      <p className="text-xs text-slate-500 text-center py-6">אין הודעות בצ'אט עדיין.</p>
+                    ) : chatMessages.map((msg) => (
+                      <div key={msg.id} className="rounded-xl bg-slate-50 dark:bg-slate-950/80 p-2.5 border border-slate-200 dark:border-slate-800/80 flex flex-col gap-1 shrink-0 shadow-sm">
+                        <div className="flex items-center justify-between text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                          <span className="text-indigo-600 dark:text-indigo-300 flex items-center gap-1 font-bold">
+                            {msg.senderName} {msg.isHost && <Crown className="size-3 text-amber-500 dark:text-amber-400 inline" />}
+                          </span>
+                          <span>{new Date(msg.timestamp).toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" })}</span>
+                        </div>
+                        <p className="break-words text-xs font-semibold leading-relaxed text-slate-800 dark:text-slate-200">{msg.text}</p>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-2 pt-2 border-t border-slate-200 dark:border-slate-800 shrink-0">
+                    <input
+                      type="text"
+                      maxLength={1000}
+                      placeholder={isHost || roomSettings.allowStudentChat ? "רשום הודעה..." : "הצ'אט נעול למשתתפים"}
+                      disabled={!isHost && !roomSettings.allowStudentChat}
+                      value={chatInput}
+                      onChange={(e) => setChatInput(e.target.value)}
+                      onKeyDown={(e) => e.key === "Enter" && void sendChatMessage()}
+                      className="min-w-0 flex-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:border-indigo-500 disabled:opacity-50 shadow-sm"
+                    />
+                    <button
+                      disabled={(!isHost && !roomSettings.allowStudentChat) || !chatInput.trim()}
+                      onClick={() => void sendChatMessage()}
+                      className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white disabled:opacity-50 shadow-sm"
+                    >
+                      שלח
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="mt-2 flex max-h-[42%] min-h-0 flex-col">
+                    <p className="mb-2 text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                      {isHost ? "בחרו תלמיד/ה לשיחה פרטית" : "בחרו איש צוות לשיחה פרטית"}
+                    </p>
+                    <div className="min-h-0 max-h-28 space-y-1 overflow-y-auto overscroll-contain">
+                      {privateChatRecipients.map((participant) => (
+                        <button
+                          key={participant.participantKey}
+                          type="button"
+                          onClick={() => {
+                            setSelectedPrivateThread(participant.participantKey);
+                            setUnreadPrivateCounts((current) => ({ ...current, [participant.participantKey]: 0 }));
+                          }}
+                          className={cn(
+                            "flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-right text-xs font-bold transition",
+                            selectedPrivateThread === participant.participantKey
+                              ? "bg-indigo-100 text-indigo-900 dark:bg-indigo-500/20 dark:text-indigo-100"
+                              : "text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/10"
+                          )}
+                        >
+                          <span>{participant.name}{participant.isHost ? " · צוות" : ""}</span>
+                          {unreadPrivateCounts[participant.participantKey] ? (
+                            <span className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] text-white">{unreadPrivateCounts[participant.participantKey]}</span>
+                          ) : null}
+                        </button>
+                      ))}
+                      {privateChatRecipients.length === 0 ? (
+                        <p className="rounded-xl bg-slate-50 px-3 py-3 text-center text-xs font-semibold text-slate-500 dark:bg-slate-950/60 dark:text-slate-400">
+                          {isHost ? "אין משתתפים זמינים כרגע." : "אין איש צוות זמין כרגע."}
+                        </p>
+                      ) : null}
+                    </div>
+                  </div>
+                  <div className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain p-1 py-2">
+                    {!selectedPrivateThread ? (
+                      <p className="text-xs text-slate-500 text-center py-6">בחרו נמען כדי לפתוח שיחה פרטית.</p>
+                    ) : selectedPrivateMessages.length === 0 ? (
+                      <p className="text-xs text-slate-500 text-center py-6">אין הודעות פרטיות עדיין.</p>
+                    ) : selectedPrivateMessages.map((msg) => (
+                      <div key={msg.id} className="rounded-xl border border-violet-200 bg-violet-50 p-2.5 dark:border-violet-400/20 dark:bg-violet-500/10">
+                        <div className="flex items-center justify-between text-[11px] font-bold text-violet-700 dark:text-violet-200">
+                          <span>{msg.senderName}</span>
+                          <span>{new Date(msg.timestamp).toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" })}</span>
+                        </div>
+                        <p className="mt-1 break-words text-xs font-semibold leading-relaxed text-slate-800 dark:text-slate-100">{msg.text}</p>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-2 pt-2 border-t border-slate-200 dark:border-slate-800 shrink-0">
+                    <input
+                      type="text"
+                      maxLength={1000}
+                      placeholder={selectedPrivateRecipient ? `הודעה פרטית ל${selectedPrivateRecipient.name}...` : "בחרו נמען מחובר"}
+                      disabled={!selectedPrivateRecipient}
+                      value={privateChatInput}
+                      onChange={(e) => setPrivateChatInput(e.target.value)}
+                      onKeyDown={(e) => e.key === "Enter" && void sendPrivateChatMessage()}
+                      className="min-w-0 flex-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:border-indigo-500 disabled:opacity-50 shadow-sm"
+                    />
+                    <button
+                      disabled={!selectedPrivateRecipient || !privateChatInput.trim()}
+                      onClick={() => void sendPrivateChatMessage()}
+                      className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white disabled:opacity-50 shadow-sm"
+                    >
+                      שלח
+                    </button>
+                  </div>
+                </>
+              )}
+            </ClassroomSidePanel>
+          )}
+
+          {showParticipants && (
+            <ClassroomSidePanel
+              id="classroom-participants"
+              title="משתתפי הכיתה"
+              icon={<Users className="size-4 text-indigo-600 dark:text-indigo-400" />}
+              stacked={panelsStacked}
+              size={clampPanelSize(participantPanelSize[panelAxis])}
+              minSize={minPanelSize}
+              maxSize={maxPanelSize}
+              onResize={(size) => setParticipantPanelSize((current) => ({ ...current, [panelAxis]: size }))}
+              onClose={() => setShowParticipants(false)}
+              bodyClassName="gap-3 overflow-y-auto overscroll-contain pt-2"
+            >
               {/* HOST GLOBAL ACTIONS PANEL */}
               {isHost && (
-                <div className="rounded-2xl border border-amber-300 dark:border-amber-500/20 bg-amber-50 dark:bg-amber-500/5 p-3 flex flex-col gap-2 shadow-sm">
+                <div className="rounded-2xl border border-amber-300 dark:border-amber-500/20 bg-amber-50 dark:bg-amber-500/5 p-3 flex shrink-0 flex-col gap-2 shadow-sm">
                   <span className="text-xs font-black text-amber-800 dark:text-amber-300 flex items-center gap-1 mb-1">
                     <Shield className="size-3.5" /> בקרת מורים
                   </span>
@@ -2969,21 +3141,21 @@ export function ClassroomPage() {
               )}
 
               {/* PARTICIPANTS LIST */}
-              <div className="flex flex-col gap-2 overflow-y-auto">
+              <div className="shrink-0 space-y-2">
                 {participants.map((p) => {
                   const isSpeaking = activeSpeakers.includes(p.identity);
                   return (
                   <div key={p.sid} className={cn("flex items-center justify-between rounded-xl bg-slate-50 dark:bg-slate-950/60 p-2 border text-xs font-bold shadow-sm", isSpeaking ? "border-emerald-400/70 bg-emerald-50 dark:bg-emerald-950/20" : "border-slate-200 dark:border-slate-800")}>
-                    <div className="flex items-center gap-1.5">
-                      <span className="relative flex size-2 rounded-full bg-emerald-500">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="relative flex size-2 shrink-0 rounded-full bg-emerald-500">
                         {isSpeaking && <span className="absolute inset-0 animate-ping rounded-full bg-emerald-400" />}
                       </span>
-                      <span className="text-slate-800 dark:text-slate-200">{p.name}</span>
-                      {p.isHost && <Crown className="size-3 text-amber-500 dark:text-amber-400" />}
-                      {p.identity === presenterIdentity && <span className="rounded bg-fuchsia-100 dark:bg-fuchsia-500/15 px-1.5 py-0.5 text-[9px] font-bold text-fuchsia-800 dark:text-fuchsia-300">מגיש/ה</span>}
+                      <span className="truncate text-slate-800 dark:text-slate-200" title={p.name}>{p.name}</span>
+                      {p.isHost && <span role="img" aria-label="מנחה" title="מנחה"><Crown className="size-3 text-amber-500 dark:text-amber-400" /></span>}
+                      {p.identity === presenterIdentity && <span className="rounded bg-fuchsia-100 dark:bg-fuchsia-500/15 px-1.5 py-0.5 text-[9px] font-bold text-fuchsia-800 dark:text-fuchsia-300">מגיש</span>}
                     </div>
 
-                    <div className="flex items-center gap-1">
+                    <div className="flex shrink-0 items-center gap-1">
                     {isHost && p.identity !== presenterIdentity && (
                       <button
                         onClick={() => void transferPresentation(p.identity)}
@@ -3023,7 +3195,7 @@ export function ClassroomPage() {
                         {canManageCohosts && (p.cohostKind === "delegate" && p.delegateId ? (
                           <button
                             onClick={() => void revokeDelegatedCohost(p.delegateId!)}
-                            title="הסר הרשאות מארח-שותף"
+                            title="הסר הרשאות מנחה שותף"
                             className="p-1 rounded bg-rose-100 text-rose-700 hover:bg-rose-200 dark:bg-rose-500/10 dark:text-rose-400 dark:hover:bg-rose-500/20"
                           >
                             <Crown className="size-3.5" />
@@ -3032,7 +3204,7 @@ export function ClassroomPage() {
                           <button
                             onClick={() => void grantHostStatus(p.identity)}
                             disabled={cohostGrantPendingIdentity === p.identity}
-                            title="הענק הרשאות מארח-שותף"
+                            title="הענק הרשאות מנחה שותף"
                             className="p-1 rounded bg-amber-100 text-amber-700 hover:bg-amber-200 disabled:cursor-wait disabled:opacity-60 dark:bg-amber-500/10 dark:text-amber-400 dark:hover:bg-amber-500/20"
                           >
                             <Crown className="size-3.5" />
@@ -3053,155 +3225,7 @@ export function ClassroomPage() {
                   );
                 })}
               </div>
-            </div>
-          )}
-
-          {/* SIDE PANEL 2: CHAT (SCROLLABLE & NEVER STRETCHES SCREEN DOWN) */}
-          {showChat && (
-            <div className="w-80 max-w-[min(20rem,100%)] border-l border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 p-4 flex flex-col h-full overflow-hidden shrink-0 shadow-sm">
-              <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3 shrink-0">
-                <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
-                  <MessageSquare className="size-4 text-indigo-600 dark:text-indigo-400" />
-                  צ'אט
-                </h3>
-                <button onClick={() => setShowChat(false)} className="text-slate-400 hover:text-slate-700 dark:hover:text-white text-xs font-bold">✕</button>
-              </div>
-              <div className="mt-3 grid grid-cols-2 gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setChatTab("public")}
-                  className={cn(
-                    "rounded-xl px-2 py-2 text-xs font-black transition",
-                    chatTab === "public"
-                      ? "bg-indigo-600 text-white"
-                      : "bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
-                  )}
-                >
-                  כיתתי {unreadChatCount > 0 ? `(${unreadChatCount})` : ""}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setChatTab("private")}
-                  className={cn(
-                    "rounded-xl px-2 py-2 text-xs font-black transition",
-                    chatTab === "private"
-                      ? "bg-indigo-600 text-white"
-                      : "bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
-                  )}
-                >
-                  פרטי {Object.values(unreadPrivateCounts).reduce((sum, count) => sum + count, 0) > 0 ? `(${Object.values(unreadPrivateCounts).reduce((sum, count) => sum + count, 0)})` : ""}
-                </button>
-              </div>
-
-              {chatTab === "public" ? (
-                <>
-                  <div className="flex-1 min-h-0 overflow-y-auto p-1 py-3 flex flex-col gap-2">
-                    {chatMessages.length === 0 ? (
-                      <p className="text-xs text-slate-500 text-center py-6">אין הודעות בצ'אט עדיין.</p>
-                    ) : chatMessages.map((msg) => (
-                      <div key={msg.id} className="rounded-xl bg-slate-50 dark:bg-slate-950/80 p-2.5 border border-slate-200 dark:border-slate-800/80 flex flex-col gap-1 shrink-0 shadow-sm">
-                        <div className="flex items-center justify-between text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                          <span className="text-indigo-600 dark:text-indigo-300 flex items-center gap-1 font-bold">
-                            {msg.senderName} {msg.isHost && <Crown className="size-3 text-amber-500 dark:text-amber-400 inline" />}
-                          </span>
-                          <span>{new Date(msg.timestamp).toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" })}</span>
-                        </div>
-                        <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 leading-relaxed">{msg.text}</p>
-                      </div>
-                    ))}
-                  </div>
-                  <div className="flex items-center gap-2 pt-2 border-t border-slate-200 dark:border-slate-800 shrink-0">
-                    <input
-                      type="text"
-                      maxLength={1000}
-                      placeholder={isHost || roomSettings.allowStudentChat ? "רשום הודעה..." : "הצ'אט נעול למשתתפים"}
-                      disabled={!isHost && !roomSettings.allowStudentChat}
-                      value={chatInput}
-                      onChange={(e) => setChatInput(e.target.value)}
-                      onKeyDown={(e) => e.key === "Enter" && void sendChatMessage()}
-                      className="flex-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:border-indigo-500 disabled:opacity-50 shadow-sm"
-                    />
-                    <button
-                      disabled={(!isHost && !roomSettings.allowStudentChat) || !chatInput.trim()}
-                      onClick={() => void sendChatMessage()}
-                      className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white disabled:opacity-50 shadow-sm"
-                    >
-                      שלח
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div className="mt-3 shrink-0">
-                    <p className="mb-2 text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                      {isHost ? "בחרו תלמיד/ה לשיחה פרטית" : "בחרו איש צוות לשיחה פרטית"}
-                    </p>
-                    <div className="max-h-28 space-y-1 overflow-y-auto">
-                      {privateChatRecipients.map((participant) => (
-                        <button
-                          key={participant.participantKey}
-                          type="button"
-                          onClick={() => {
-                            setSelectedPrivateThread(participant.participantKey);
-                            setUnreadPrivateCounts((current) => ({ ...current, [participant.participantKey]: 0 }));
-                          }}
-                          className={cn(
-                            "flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-right text-xs font-bold transition",
-                            selectedPrivateThread === participant.participantKey
-                              ? "bg-indigo-100 text-indigo-900 dark:bg-indigo-500/20 dark:text-indigo-100"
-                              : "text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/10"
-                          )}
-                        >
-                          <span>{participant.name}{participant.isHost ? " · צוות" : ""}</span>
-                          {unreadPrivateCounts[participant.participantKey] ? (
-                            <span className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] text-white">{unreadPrivateCounts[participant.participantKey]}</span>
-                          ) : null}
-                        </button>
-                      ))}
-                      {privateChatRecipients.length === 0 ? (
-                        <p className="rounded-xl bg-slate-50 px-3 py-3 text-center text-xs font-semibold text-slate-500 dark:bg-slate-950/60 dark:text-slate-400">
-                          {isHost ? "אין משתתפים זמינים כרגע." : "אין איש צוות זמין כרגע."}
-                        </p>
-                      ) : null}
-                    </div>
-                  </div>
-                  <div className="flex-1 min-h-0 overflow-y-auto p-1 py-3 flex flex-col gap-2">
-                    {!selectedPrivateThread ? (
-                      <p className="text-xs text-slate-500 text-center py-6">בחרו נמען כדי לפתוח שיחה פרטית.</p>
-                    ) : selectedPrivateMessages.length === 0 ? (
-                      <p className="text-xs text-slate-500 text-center py-6">אין הודעות פרטיות עדיין.</p>
-                    ) : selectedPrivateMessages.map((msg) => (
-                      <div key={msg.id} className="rounded-xl border border-violet-200 bg-violet-50 p-2.5 dark:border-violet-400/20 dark:bg-violet-500/10">
-                        <div className="flex items-center justify-between text-[11px] font-bold text-violet-700 dark:text-violet-200">
-                          <span>{msg.senderName}</span>
-                          <span>{new Date(msg.timestamp).toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" })}</span>
-                        </div>
-                        <p className="mt-1 text-xs font-semibold leading-relaxed text-slate-800 dark:text-slate-100">{msg.text}</p>
-                      </div>
-                    ))}
-                  </div>
-                  <div className="flex items-center gap-2 pt-2 border-t border-slate-200 dark:border-slate-800 shrink-0">
-                    <input
-                      type="text"
-                      maxLength={1000}
-                      placeholder={selectedPrivateRecipient ? `הודעה פרטית ל${selectedPrivateRecipient.name}...` : "בחרו נמען מחובר"}
-                      disabled={!selectedPrivateRecipient}
-                      value={privateChatInput}
-                      onChange={(e) => setPrivateChatInput(e.target.value)}
-                      onKeyDown={(e) => e.key === "Enter" && void sendPrivateChatMessage()}
-                      className="flex-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:border-indigo-500 disabled:opacity-50 shadow-sm"
-                    />
-                    <button
-                      disabled={!selectedPrivateRecipient || !privateChatInput.trim()}
-                      onClick={() => void sendPrivateChatMessage()}
-                      className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white disabled:opacity-50 shadow-sm"
-                    >
-                      שלח
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
+            </ClassroomSidePanel>
           )}
         </div>
       )}

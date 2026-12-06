@@ -215,7 +215,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasRef, DrawingCanvasProps>(({
       elements: sanitizeExcalidrawElements(yjsToExcalidraw(yjsSession.yElements)),
       files: Object.fromEntries(yjsSession.yAssets.entries()),
       appState: {
-        viewBackgroundColor: "#ffffff"
+        viewBackgroundColor: "#ffffff",
+        currentItemTextAlign: canonicalMode.defaultTextAlign
       }
     };
   } else if (!initialData.current && localMode?.initialUpdates?.length) {

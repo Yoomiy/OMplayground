@@ -33,7 +33,7 @@ export function ClassroomEndedPage() {
             ? "המורה הוציא אותך מהכיתה"
             : leftClassroom
               ? "אפשר לחזור לכיתה בכל עת."
-            : "החדר נסגר על ידי המארח. תודה שהשתתפתם."}
+            : "החדר נסגר על ידי המנחה. תודה שהשתתפתם."}
         </p>
 
         <div className="mt-7 flex flex-col gap-3 sm:flex-row sm:justify-center">
