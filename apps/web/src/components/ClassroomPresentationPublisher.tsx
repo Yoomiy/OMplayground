@@ -1,6 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { BlobReader, BlobWriter, TextWriter, ZipReader, type Entry } from "@zip.js/zip.js";
-import { Track, VideoPreset, type Room } from "livekit-client";
+import { Track, VideoPreset, type Room, type TrackPublishOptions } from "livekit-client";
 import { reportCaughtError } from "@/utils/telemetry";
 import { shouldPublishClassroomMaterial } from "@/lib/classroomLifecycle";
 import {
@@ -97,19 +97,20 @@ interface RuntimeDocument {
 const VIDEO_PUBLISH_OPTIONS = {
   source: Track.Source.ScreenShare,
   stream: "classroom-presentation",
-  videoCodec: "h264" as const,
+  videoCodec: "h264",
   simulcast: true,
-  screenShareEncoding: { maxBitrate: 10_000_000, maxFramerate: 60 },
+  screenShareEncoding: { maxBitrate: 10_000_000, maxFramerate: 60, priority: "high" },
+  // LiveKit applies WebRTC priority from the first simulcast encoding on Chromium and Safari.
   screenShareSimulcastLayers: [
-    new VideoPreset(640, 360, 1_500_000, 24),
-    new VideoPreset(1280, 720, 6_000_000, 45)
+    new VideoPreset(640, 360, 1_500_000, 24, "high"),
+    new VideoPreset(1280, 720, 6_000_000, 45, "high")
   ]
-};
+} satisfies TrackPublishOptions;
 
 const DOCUMENT_PUBLISH_OPTIONS = {
   ...VIDEO_PUBLISH_OPTIONS,
-  screenShareEncoding: { maxBitrate: 14_000_000, maxFramerate: 30 }
-};
+  screenShareEncoding: { ...VIDEO_PUBLISH_OPTIONS.screenShareEncoding, maxBitrate: 14_000_000, maxFramerate: 30 }
+} satisfies TrackPublishOptions;
 
 const DOCUMENT_WIDTH = 2560;
 const DOCUMENT_HEIGHT = 1440;
@@ -946,8 +947,12 @@ export const ClassroomPresentationPublisher = forwardRef<ClassroomPresentationPu
     const stream = publisher.captureStream(material.kind === "video" ? 60 : 30);
     const tracks = [...stream.getVideoTracks()];
     if (material.kind === "document" || material.kind === "image") {
+      const videoTrack = tracks[0];
+      if (videoTrack && "contentHint" in videoTrack) {
+        videoTrack.contentHint = material.kind === "document" ? "text" : "detail";
+      }
       renderVisual();
-      requestCanvasFrame(tracks[0]);
+      requestCanvasFrame(videoTrack);
     }
     if (material.kind === "video" || material.kind === "audio") {
       const media = mediaRef.current;
