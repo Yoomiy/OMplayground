@@ -1,6 +1,7 @@
 import { createRealtimeRefresh, legacyPolling } from "@/lib/realtimeRefresh";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
+import { useAuth } from "@/hooks/useAuth";
 import { supabase } from "@/lib/supabase";
 import { getClassroomServerUrl } from "@/lib/classroomServerUrl";
 import { cn } from "@/lib/cn";
@@ -68,6 +69,7 @@ function roleLabel(roles: string[]): string {
 
 export function ClassroomAdminExplorer() {
   const navigate = useNavigate();
+  const { user } = useAuth();
   const [params, setParams] = useSearchParams();
   const status = (params.get("classStatus") as "all" | "active" | "ended" | null) ?? "all";
   const appliedSearch = params.get("classSearch") ?? "";
@@ -82,6 +84,8 @@ export function ClassroomAdminExplorer() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
   const [title, setTitle] = useState("");
   const [persistent, setPersistent] = useState(false);
   const [openMeeting, setOpenMeeting] = useState<string | null>(null);
@@ -211,18 +215,44 @@ export function ClassroomAdminExplorer() {
 
   const createClassroom = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!title.trim()) return;
-    const roomCode = `class-${Math.random().toString(36).slice(2, 8)}`;
-    const { error } = await supabase.from("classroom_sessions").insert({
-      title: title.trim(),
-      teacher_id: null,
-      teacher_name: "מנהל מערכת (אדמין)",
-      room_code: roomCode,
-      status: "active",
-      is_persistent: persistent
-    });
-    if (error) { setNotice(error.message); return; }
-    navigate(`/classroom/${roomCode}`);
+    if (!title.trim() || creating) return;
+    if (!user) {
+      setCreateError("יש להתחבר מחדש כדי ליצור כיתה.");
+      return;
+    }
+
+    setCreating(true);
+    setCreateError(null);
+    try {
+      const { data: adminProfile, error: profileError } = await supabase
+        .from("admin_profiles")
+        .select("full_name")
+        .eq("id", user.id)
+        .single();
+      if (profileError || !adminProfile) {
+        setCreateError("לא ניתן לטעון את פרופיל המנהל. נסו שוב.");
+        return;
+      }
+
+      const roomCode = `class-${Math.random().toString(36).slice(2, 8)}`;
+      const { error } = await supabase.from("classroom_sessions").insert({
+        title: title.trim(),
+        teacher_id: null,
+        teacher_name: adminProfile.full_name.trim() || "מנהל מערכת (אדמין)",
+        room_code: roomCode,
+        status: "active",
+        is_persistent: persistent
+      });
+      if (error) {
+        setCreateError(error.message);
+        return;
+      }
+      navigate(`/classroom/${roomCode}`);
+    } catch {
+      setCreateError("לא ניתן ליצור את הכיתה כרגע. נסו שוב.");
+    } finally {
+      setCreating(false);
+    }
   };
 
   const togglePersistent = async (record: RecordRow) => {
@@ -438,6 +468,22 @@ export function ClassroomAdminExplorer() {
       </aside>
     </div> : null}
 
-    {showCreate ? <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"><form onSubmit={createClassroom} className="w-full max-w-md space-y-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 text-right shadow-2xl"><h3 className="font-black text-slate-900 dark:text-white">צור כיתה וירטואלית</h3><input required value={title} onChange={(event) => setTitle(event.target.value)} placeholder="שם הכיתה" className={cn(kidFieldInputClass, "w-full rounded-xl border-slate-300 dark:border-white/10 bg-slate-50 dark:bg-white/5 text-slate-900 dark:text-white")} /><label className="flex gap-2 text-sm font-bold text-slate-700 dark:text-white"><input type="checkbox" checked={persistent} onChange={(event) => setPersistent(event.target.checked)} className="rounded accent-indigo-600" />כיתה קבועה</label><div className="flex justify-end gap-2"><button type="button" onClick={() => setShowCreate(false)} className="rounded-lg border border-slate-200 dark:border-transparent bg-slate-100 hover:bg-slate-200 dark:bg-white/10 dark:hover:bg-white/15 px-3 py-2 text-xs font-bold text-slate-700 dark:text-white">ביטול</button><button className="rounded-lg bg-indigo-600 hover:bg-indigo-500 px-4 py-2 text-xs font-bold text-white shadow-sm">צור</button></div></form></div> : null}
+    {showCreate ? (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+        <form onSubmit={createClassroom} className="w-full max-w-md space-y-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 text-right shadow-2xl">
+          <h3 className="font-black text-slate-900 dark:text-white">צור כיתה וירטואלית</h3>
+          <input required value={title} onChange={(event) => setTitle(event.target.value)} placeholder="שם הכיתה" className={cn(kidFieldInputClass, "w-full rounded-xl border-slate-300 dark:border-white/10 bg-slate-50 dark:bg-white/5 text-slate-900 dark:text-white")} />
+          <label className="flex gap-2 text-sm font-bold text-slate-700 dark:text-white">
+            <input type="checkbox" checked={persistent} onChange={(event) => setPersistent(event.target.checked)} className="rounded accent-indigo-600" />
+            כיתה קבועה
+          </label>
+          {createError && <p role="alert" className="text-sm text-rose-700 dark:text-rose-300">{createError}</p>}
+          <div className="flex justify-end gap-2">
+            <button type="button" disabled={creating} onClick={() => { setShowCreate(false); setCreateError(null); }} className="rounded-lg border border-slate-200 dark:border-transparent bg-slate-100 hover:bg-slate-200 dark:bg-white/10 dark:hover:bg-white/15 px-3 py-2 text-xs font-bold text-slate-700 dark:text-white disabled:opacity-50">ביטול</button>
+            <button type="submit" disabled={creating} className="rounded-lg bg-indigo-600 hover:bg-indigo-500 px-4 py-2 text-xs font-bold text-white shadow-sm disabled:opacity-50">{creating ? "יוצר כיתה…" : "צור"}</button>
+          </div>
+        </form>
+      </div>
+    ) : null}
   </section>;
 }
