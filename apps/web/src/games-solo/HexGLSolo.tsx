@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { SoloGameSaveControls } from "@/lib/soloGameSaves";
+import { SoloGameFrame } from "./SoloGameFrame";
 
 export function HexGLSolo({ save }: { save: SoloGameSaveControls }) {
   const sectionRef = useRef<HTMLElement>(null);
@@ -57,23 +58,21 @@ export function HexGLSolo({ save }: { save: SoloGameSaveControls }) {
   return (
     <section
       ref={sectionRef}
-      className={`mx-auto flex w-full max-w-5xl flex-col gap-3 rounded-3xl border border-white/10 bg-white/5 backdrop-blur-md p-4 shadow-[0_8px_32px_rgba(0,0,0,0.5)] transition-all duration-300 ${
-        isFullscreen ? "h-screen w-screen !max-w-none flex flex-col justify-between gap-4 !rounded-none bg-slate-950 border-none p-6 overflow-hidden" : ""
-      }`}
+      className="solo-game-embed"
       dir="ltr"
     >
       {/* Top Action Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+      <div className="solo-game-toolbar">
         <div className="flex flex-col gap-0.5">
-          <h2 className="text-lg font-bold text-white">מרוץ מכוניות</h2>
-          <p className="text-sm font-medium text-white/70">
+          <h2>מרוץ מכוניות</h2>
+          <p>
             מירוץ תלת-ממדי מהיר בעולם עתידני. השתמשו במקלדת כדי לשחק.
           </p>
         </div>
 
         <button
           type="button"
-          className="rounded-xl border border-white/10 bg-white/5 text-white hover:bg-white/10 px-4 py-2 text-xs font-bold transition-all hover:-translate-y-0.5 active:translate-y-0 duration-200 shadow-sm flex items-center gap-1.5 backdrop-blur-sm"
+          className="solo-game-fullscreen-button"
           onClick={toggleFullscreen}
         >
           {isFullscreen ? (
@@ -94,19 +93,13 @@ export function HexGLSolo({ save }: { save: SoloGameSaveControls }) {
         </button>
       </div>
 
-      <div className={`relative mx-auto w-full overflow-hidden rounded-3xl border border-white/10 bg-black/40 shadow-[0_4px_24px_rgba(0,0,0,0.4)] ${
-        isFullscreen
-          ? "flex-grow min-h-0 border-none"
-          : "h-[640px] max-w-[1024px]"
-      }`}>
-        <iframe
-          title="HexGL"
-          src="/legacy/hexgl/index.html"
-          className="h-full w-full"
-          style={{ border: 0 }}
-          allow="autoplay; fullscreen"
-        />
-      </div>
+      <SoloGameFrame
+        title="HexGL"
+        src="/legacy/hexgl/index.html"
+        viewport={[960, 540]}
+        fixedViewport
+        allow="autoplay; fullscreen"
+      />
     </section>
   );
 }

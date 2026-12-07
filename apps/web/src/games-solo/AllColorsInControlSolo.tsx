@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { SoloGameSaveControls } from "@/lib/soloGameSaves";
+import { SoloGameFrame } from "./SoloGameFrame";
 
 export function AllColorsInControlSolo({ save }: { save: SoloGameSaveControls }) {
   const sectionRef = useRef<HTMLElement>(null);
@@ -82,22 +83,18 @@ export function AllColorsInControlSolo({ save }: { save: SoloGameSaveControls })
   return (
     <section
       ref={sectionRef}
-      className={`mx-auto flex w-full max-w-5xl flex-col gap-3 rounded-3xl border border-white/10 bg-white/5 backdrop-blur-md p-4 shadow-[0_8px_32px_rgba(0,0,0,0.5)] transition-all duration-300 ${
-        isFullscreen
-          ? "h-screen w-screen !max-w-none flex flex-col justify-between gap-4 !rounded-none bg-slate-950 border-none p-6 overflow-hidden"
-          : ""
-      }`}
+      className="solo-game-embed"
       dir="ltr"
     >
       {/* Top bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+      <div className="solo-game-toolbar">
         <div className="flex flex-col gap-0.5">
-          <h2 className="text-lg font-bold text-white">מלחמת צבעים</h2>
-          <p className="text-sm font-medium text-white/70">משחק יריות חלל מאתגר ומלהיב שבו הסביבה והמוזיקה מוכתבות על פי צבעי האויבים והחלליות שלכם!</p>
+          <h2>מלחמת צבעים</h2>
+          <p>משחק יריות חלל מאתגר ומלהיב שבו הסביבה והמוזיקה מוכתבות על פי צבעי האויבים והחלליות שלכם!</p>
         </div>
         <button
           type="button"
-          className="rounded-xl border border-white/10 bg-white/5 text-white hover:bg-white/10 px-4 py-2 text-xs font-bold transition-all hover:-translate-y-0.5 active:translate-y-0 duration-200 shadow-sm flex items-center gap-1.5 backdrop-blur-sm"
+          className="solo-game-fullscreen-button"
           onClick={toggleFullscreen}
         >
           {isFullscreen ? "מצב רגיל" : "מסך מלא"}
@@ -105,23 +102,14 @@ export function AllColorsInControlSolo({ save }: { save: SoloGameSaveControls })
       </div>
 
       {/* Game viewport */}
-      <div
-        className={`relative mx-auto w-full overflow-hidden rounded-3xl border border-white/10 bg-black/40 shadow-[0_4px_24px_rgba(0,0,0,0.4)] ${
-          isFullscreen
-            ? "flex-grow min-h-0 border-none"
-            : "h-[640px] max-w-[1024px]"
-        }`}
-      >
-        <iframe
-          ref={iframeRef}
-          data-playground-wasm-game="all-colors-in-control"
-          title="AllColorsInControl"
-          src="/legacy/all-colors-in-control/index.html"
-          className="h-full w-full"
-          style={{ border: 0 }}
-          allow="autoplay; fullscreen"
-        />
-      </div>
+      <SoloGameFrame
+        iframeRef={iframeRef}
+        wasmGameKey="all-colors-in-control"
+        title="AllColorsInControl"
+        src="/legacy/all-colors-in-control/index.html"
+        viewport={[1920, 1080]}
+        allow="autoplay; fullscreen"
+      />
     </section>
   );
 }

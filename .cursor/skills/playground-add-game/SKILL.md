@@ -87,7 +87,7 @@ For **multiplayer games**:
 For **solo games**:
 
 1. `apps/web/src/games-solo/<GameKey>Solo.tsx` — pure local React state, no socket/supabase calls.
-2. `apps/web/src/game/SoloGameContainer.tsx` — add one `SOLO_REGISTRY` entry.
+2. `apps/web/src/game/SoloGameContainer.tsx` — add one `SOLO_LOADERS` entry. For an iframe game, use `SoloGameFrame` and register the iframe route keys as described in the [solo game integration guide](../../../docs/solo-game-integration.md).
 3. **Tell the user** the SQL to insert/update a `games` row with `is_multiplayer=false`. Do not run it for them.
 
 Do not touch: `apps/game-server/src/index.ts`, `room.ts`, `lifecycle.ts`, `sessionPersistence.ts`, `recessSweep.ts` — **unless** the user explicitly asked for a cross-cutting change. Existing per-game exceptions in `index.ts`: `chess` (rematch seat order), `breakout` (rematch disabled).
@@ -217,7 +217,7 @@ Set `is_multiplayer=true` for multiplayer games and `is_multiplayer=false` for s
 | Pattern | When | Where |
 |---|---|---|
 | **`LIVE_DELTA`** | High-frequency partial state (drawing strokes; breakout MP score sync) | Container relays; server may whitelist relay in `index.ts` |
-| **Legacy iframe solo/MP** | Porting HTML5 games (breakout, alges-escapade, hexgl) | `apps/web/src/games-solo/*` or MP board wrapper + `/legacy/...`; solo uses `SOLO_REGISTRY`, not `GameModule` |
+| **Legacy iframe solo/MP** | Porting HTML5 games (breakout, alges-escapade, hexgl) | Solo uses `SOLO_LOADERS` and the [iframe layout](../../../docs/solo-game-integration.md). Multiplayer uses a board wrapper. |
 | **Server tick / voxel** | Minecraft | Separate skill section below — not `GameModule` |
 
 ## Complexity guide — simple vs complex games

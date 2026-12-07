@@ -1,0 +1,46 @@
+/* Match the play area when mobile browser controls change the visible height. */
+body:has(.solo-game-viewport),
+#root > div:has(.solo-game-viewport) {
+  min-height: 100dvh;
+}
+
+.solo-game-embed {
+  @apply flex min-h-0 w-full flex-1 flex-col gap-2 p-2 sm:p-3;
+}
+
+.solo-game-embed:fullscreen {
+  @apply h-full w-full;
+}
+
+.solo-game-embed::backdrop {
+  background-color: rgb(var(--play-bg));
+}
+
+.solo-game-toolbar {
+  @apply flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1;
+}
+
+.solo-game-embed h2 {
+  @apply text-lg font-bold text-slate-900 dark:text-slate-100;
+}
+
+.solo-game-embed p {
+  @apply text-sm font-medium text-slate-600 dark:text-slate-300;
+}
+
+.solo-game-fullscreen-button {
+  @apply inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-white/85 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-white dark:border-white/10 dark:bg-white/5 dark:text-slate-200 dark:hover:bg-white/10;
+}
+
+.solo-game-space {
+  @apply grid min-h-0 flex-1 place-items-center;
+  container-type: size;
+}
+
+.solo-game-frame {
+  @apply relative overflow-hidden rounded-xl;
+}
+
+.solo-game-frame > iframe {
+  @apply block h-full w-full border-0;
+}

@@ -6,6 +6,7 @@ Canonical product + architecture guide: **[`ARCHITECTURE.md`](../ARCHITECTURE.md
 
 | Doc | Purpose |
 |-----|---------|
+| [`solo-game-integration.md`](solo-game-integration.md) | Registering solo iframe games, choosing viewport dimensions, and checking responsive and fullscreen layouts |
 | [`multiplayer-game-integration.md`](multiplayer-game-integration.md) | Agent guide for open-source multiplayer imports: runtime decisions, integration contract, pipeline, acceptance and hosting |
 | [`multiplayer-experiment-workflow.md`](multiplayer-experiment-workflow.md) | Environment-specific multiplayer labs on the Oracle dev VPS only |
 | [`Wobble app integration`](../games/wobble-rush/README.md) | Wobble runtime, local development, saved sessions, validation and rollout gates |

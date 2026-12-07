@@ -38,6 +38,7 @@ canvas
 
 #preload
 {
+    box-sizing:border-box;
     padding-top:250px;
     width:800px;
     height:600px;

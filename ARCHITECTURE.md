@@ -181,6 +181,8 @@ Lifecycle: `waiting → playing → paused | completed`. Paused: roster-only rej
 
 `snake`, `simon`, `whackamole`, `balloonpop`, `drawing`, `alges-escapade`, `hexgl`, `chess-solo`, `breakout-solo` (alias `breakout`). Saves in `solo_game_saves`.
 
+Iframe games size their play area to the visible browser viewport through `SoloGameFrame`. See the [solo game integration guide](docs/solo-game-integration.md) for route registration, viewport selection, and browser checks.
+
 ### Voxel
 
 `apps/web/src/game/voxel/VoxelSessionContainer` owns the React HUD/session journey around the imperative runtime in `games/voxel`. The new client uses Three.js, bounded generation/mesh workers and the same release Wasm as Node prediction/authority. Content is compiled from `games/voxel/content`; old numeric IDs and protocol types are not adapters. See the [runtime guide](games/voxel/README.md), [architecture](games/voxel/docs/architecture.md) and [deployment guide](docs/voxel-deployment.md).

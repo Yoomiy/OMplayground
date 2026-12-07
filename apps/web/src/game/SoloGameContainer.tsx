@@ -21,8 +21,19 @@ import {
   type LegacyWasmTeardownResult
 } from "@/game/legacyWasmTeardown";
 import { reportCaughtError, reportTelemetry } from "@/utils/telemetry";
+import "./soloGameViewport.css";
 
 type SoloGameComponent = (props: { save: SoloGameSaveControls }) => ReactNode;
+
+const IFRAME_SOLO_GAME_KEYS = new Set([
+  ...LEGACY_WASM_GAME_KEYS,
+  "alges-escapade",
+  "hexgl",
+  "breakout",
+  "breakout-solo",
+  "2048",
+  "pacman-canvas"
+]);
 
 const SOLO_LOADERS: Record<string, () => Promise<{ default: SoloGameComponent }>> = {
   drawing: () => import("@/games-solo/DrawingSolo").then((m) => ({ default: m.DrawingSolo })),
@@ -64,10 +75,12 @@ const SOLO_LOADERS: Record<string, () => Promise<{ default: SoloGameComponent }>
 
 function LazySoloGame({
   gameKey,
-  save
+  save,
+  fillViewport
 }: {
   gameKey: string;
   save: SoloGameSaveControls;
+  fillViewport: boolean;
 }) {
   const [Game, setGame] = useState<SoloGameComponent | null>(null);
 
@@ -86,7 +99,7 @@ function LazySoloGame({
 
   if (!Game) {
     return (
-      <div className="flex min-h-[320px] items-center justify-center text-sm font-medium text-slate-500 dark:text-white/40">
+      <div className={`flex items-center justify-center text-sm font-medium text-slate-500 dark:text-white/40 ${fillViewport ? "flex-1" : "min-h-[320px]"}`}>
         טוען משחק…
       </div>
     );
@@ -313,23 +326,20 @@ export default function SoloGameContainer() {
     }
   }
 
-  return (
-    <KidDesktopShell
-      title="משחק לבד"
-      subtitle={gameKey ?? "משחק"}
-      actions={
-        <button
-          type="button"
-          onClick={handleHome}
-          disabled={isLeaving}
-          className="inline-flex min-h-10 items-center justify-center gap-2 rounded-2xl border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-white/5 px-4 py-2 text-xs font-black text-slate-700 dark:text-white/70 hover:bg-slate-200 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white transition duration-200"
-        >
-          חזרה הביתה
-        </button>
-      }
-      contentClassName="min-h-[calc(100vh-136px)]"
+  const isIframeGame = Boolean(gameKey && IFRAME_SOLO_GAME_KEYS.has(gameKey));
+  const fillViewport = isIframeGame && !loadingSave && (!save || hasStarted);
+  const homeButton = (
+    <button
+      type="button"
+      onClick={handleHome}
+      disabled={isLeaving}
+      className="inline-flex min-h-10 items-center justify-center gap-2 rounded-2xl border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-white/5 px-4 py-2 text-xs font-black text-slate-700 dark:text-white/70 hover:bg-slate-200 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white transition duration-200"
     >
-      <div ref={contentRef}>
+      חזרה הביתה
+    </button>
+  );
+  const gameContent = (
+    <div ref={contentRef} className={fillViewport ? "flex h-full min-h-0 flex-col" : undefined}>
       {err ? (
         <p
           className="mb-4 rounded-xl border border-amber-400/40 dark:border-amber-500/30 bg-amber-500/15 dark:bg-amber-500/10 px-4 py-3 text-sm font-bold text-amber-800 dark:text-amber-300"
@@ -372,17 +382,43 @@ export default function SoloGameContainer() {
           </div>
         </section>
       ) : hasEntry && gameKey ? (
-        <section className={desktopPanelClass("min-h-[620px] p-4")}>
-          <div className="mx-auto max-w-6xl">
-            <LazySoloGame gameKey={gameKey} save={saveControls} />
-          </div>
-        </section>
+        isIframeGame ? (
+          <LazySoloGame gameKey={gameKey} save={saveControls} fillViewport />
+        ) : (
+          <section className={desktopPanelClass("min-h-[620px] p-4")}>
+            <div className="mx-auto max-w-6xl">
+              <LazySoloGame gameKey={gameKey} save={saveControls} fillViewport={false} />
+            </div>
+          </section>
+        )
       ) : (
         <p className="rounded-xl border border-amber-400/40 dark:border-amber-500/30 bg-amber-500/15 dark:bg-amber-500/10 px-4 py-3 text-sm font-bold text-amber-800 dark:text-amber-300" role="alert">
           משחק לא זמין: {gameKey ?? "?"}
         </p>
       )}
+    </div>
+  );
+
+  if (isIframeGame) {
+    return (
+      <div className={`mx-auto flex max-w-[1440px] flex-col gap-2 p-2 sm:px-3 ${fillViewport ? "solo-game-viewport h-dvh" : "min-h-dvh"}`}>
+        <header className={desktopPanelClass("flex shrink-0 items-center justify-between gap-2 px-3 py-1")}>
+          <h1 className="text-base font-black">משחק לבד</h1>
+          {homeButton}
+        </header>
+        <main className="min-h-0 min-w-0 flex-1">{gameContent}</main>
       </div>
+    );
+  }
+
+  return (
+    <KidDesktopShell
+      title="משחק לבד"
+      subtitle={gameKey ?? "משחק"}
+      actions={homeButton}
+      contentClassName="min-h-[calc(100vh-136px)]"
+    >
+      {gameContent}
     </KidDesktopShell>
   );
 }

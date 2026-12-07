@@ -5,7 +5,7 @@ description: >
   (Godot/C#/GDScript, C/C++ via Emscripten, Rust via wasm-bindgen/trunk,
   Pico-8 Lua, or pre-built HTML5 bundles) into The Playground as a solo
   iframe game. Covers cloning, toolchain detection, WebAssembly compilation,
-  asset placement, React wrapper generation, SOLO_REGISTRY wiring,
+  asset placement, React wrapper generation, SOLO_LOADERS wiring,
   postMessage bridge injection, and the games-catalog SQL.
   Activate when the user asks to import, port, add, or integrate an
   external/open-source game that is NOT written in TypeScript/JavaScript,
@@ -128,7 +128,8 @@ prove the Wasm engine initialized. Track engine startup separately using its
 actual initialization result (for example, Godot's `startGame()` promise).
 
 For Godot/WASM solo games that use the bounded cleanup flow, the React wrapper
-must mark the iframe with `data-playground-wasm-game="<gameKey>"`. The parent
+passes `wasmGameKey` to `SoloGameFrame`, which places the
+`data-playground-wasm-game="<gameKey>"` marker on the iframe. The parent
 waits up to 200 ms for `teardown-complete`, navigates the iframe to
 `about:blank`, waits up to another 300 ms for its load, and then performs the
 SPA navigation regardless of either timeout. Unexpected unmounts use a
@@ -143,7 +144,11 @@ synchronous best-effort teardown and blanking fallback.
 
 Create `apps/web/src/games-solo/<GameKey>Solo.tsx`.
 
-Use the **template** below. Replace placeholders marked with `{{...}}`:
+Use the template below and replace the `{{...}}` placeholders. Choose
+`viewport` and `fixedViewport` based on the game's layout and input coordinates.
+Pass `wasmGameKey` when using bounded Wasm teardown. The shared frame fits the
+visible browser area and lets the Playground theme show around it.
+[Solo game integration guide](../../../docs/solo-game-integration.md)
 
 This is a layout/save-state scaffold. Before shipping, add a bounded startup
 cover, engine-ready signal and parent-owned error/Retry view. Failed iframe
@@ -158,6 +163,7 @@ for static solo exports rather than adding a backend to fit that helper.
 ```tsx
 import { useEffect, useRef, useState } from "react";
 import type { SoloGameSaveControls } from "@/lib/soloGameSaves";
+import { SoloGameFrame } from "./SoloGameFrame";
 
 export function {{PascalName}}Solo({ save }: { save: SoloGameSaveControls }) {
   const sectionRef = useRef<HTMLElement>(null);
@@ -243,45 +249,30 @@ export function {{PascalName}}Solo({ save }: { save: SoloGameSaveControls }) {
   return (
     <section
       ref={sectionRef}
-      className={`mx-auto flex w-full max-w-5xl flex-col gap-3 rounded-3xl border border-white/10 bg-white/5 backdrop-blur-md p-4 shadow-[0_8px_32px_rgba(0,0,0,0.5)] transition-all duration-300 ${
-        isFullscreen
-          ? "h-screen w-screen !max-w-none flex flex-col justify-between gap-4 !rounded-none bg-slate-950 border-none p-6 overflow-hidden"
-          : ""
-      }`}
+      className="solo-game-embed"
       dir="ltr"
     >
       {/* Top bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+      <div className="solo-game-toolbar">
         <div className="flex flex-col gap-0.5">
-          <h2 className="text-lg font-bold text-white">{{nameHe}}</h2>
-          <p className="text-sm font-medium text-white/70">{{descriptionHe}}</p>
+          <h2>{{nameHe}}</h2>
+          <p>{{descriptionHe}}</p>
         </div>
         <button
           type="button"
-          className="rounded-xl border border-white/10 bg-white/5 text-white hover:bg-white/10 px-4 py-2 text-xs font-bold transition-all hover:-translate-y-0.5 active:translate-y-0 duration-200 shadow-sm flex items-center gap-1.5 backdrop-blur-sm"
+          className="solo-game-fullscreen-button"
           onClick={toggleFullscreen}
         >
           {isFullscreen ? "מצב רגיל" : "מסך מלא"}
         </button>
       </div>
 
-      {/* Game viewport */}
-      <div
-        className={`relative mx-auto w-full overflow-hidden rounded-3xl border border-white/10 bg-black/40 shadow-[0_4px_24px_rgba(0,0,0,0.4)] ${
-          isFullscreen
-            ? "flex-grow min-h-0 border-none"
-            : "h-[640px] max-w-[1024px]"
-        }`}
-      >
-        <iframe
-          ref={iframeRef}
-          title="{{PascalName}}"
-          src="/legacy/{{gameKey}}/index.html"
-          className="h-full w-full"
-          style={{ border: 0 }}
-          allow="autoplay; fullscreen"
-        />
-      </div>
+      <SoloGameFrame
+        iframeRef={iframeRef}
+        title="{{PascalName}}"
+        src="/legacy/{{gameKey}}/index.html"
+        allow="autoplay; fullscreen"
+      />
     </section>
   );
 }
@@ -304,6 +295,10 @@ add one entry to `SOLO_LOADERS`:
     default: m.{{PascalName}}Solo,
   })),
 ```
+
+Include the game key and any route aliases in `IFRAME_SOLO_GAME_KEYS`. For a
+game that uses bounded Wasm teardown, register the key in `LEGACY_WASM_GAME_KEYS`,
+which is already included in the iframe set.
 
 ### Phase 7 — Add HomePage metadata
 
@@ -378,7 +373,8 @@ For very large bundles, consider:
 - [ ] A focused missing-asset/engine-startup failure check leaves app Retry/navigation available, preserves saved progress and reports the failed attempt without requiring a page refresh.
 - [ ] Retry replaces the failed frame; stale callbacks cannot complete the new attempt. Bridge messages validate origin and current frame source.
 - [ ] `<GameKey>Solo.tsx` wrapper created with fullscreen toggle and save bridge.
-- [ ] Entry added to `SOLO_LOADERS` in `SoloGameContainer.tsx`.
+- [ ] Entry added to `SOLO_LOADERS` and the iframe route set in `SoloGameContainer.tsx`.
+- [ ] The iframe matches its frame and gameplay has no nested scrollbars at desktop and narrow viewport sizes. Fullscreen follows the Playground theme.
 - [ ] Entry added to `GAME_METADATA` in `HomePage.tsx`.
 - [ ] Told the user the exact catalog SQL. Did **not** run it.
 - [ ] `tmp/import-*` cleaned up.
