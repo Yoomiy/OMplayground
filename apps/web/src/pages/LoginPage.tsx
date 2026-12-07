@@ -6,6 +6,7 @@ import { getPlaygroundAccessForUser } from "@/lib/recessAccess";
 import { kidFieldInputClass, kidFieldLabelClass } from "@/lib/fieldStyles";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { PasswordInput } from "@/components/PasswordInput";
+import { SchoolLogo } from "@/components/SchoolLogo";
 
 export function LoginPage() {
   const navigate = useNavigate();
@@ -65,15 +66,13 @@ export function LoginPage() {
   }
 
   return (
-    <div className="mx-auto flex max-w-md flex-col gap-6 px-4 py-20 sm:px-6">
+    <div className="mx-auto flex max-w-md flex-col gap-6 px-4 py-8 sm:px-6 sm:py-16">
       <div className="flex justify-end">
         <ThemeToggle showLabel />
       </div>
       <div className="rounded-3xl border border-slate-200 dark:border-white/10 bg-white/90 dark:bg-white/5 p-6 shadow-xl dark:shadow-[0_4px_24px_rgba(0,0,0,0.4)] backdrop-blur-md sm:p-8">
         <div className="mb-8 text-center">
-          <span className="text-5xl leading-none" aria-hidden>
-            🛝
-          </span>
+          <SchoolLogo className="mx-auto w-44 sm:w-52" />
           <h1 className="mt-4 text-3xl font-black text-slate-900 dark:text-white">
             ברוכים הבאים
           </h1>

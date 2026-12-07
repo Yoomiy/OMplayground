@@ -1,5 +1,6 @@
 import { Link, useLocation } from "react-router-dom";
 import { DoorOpen, GraduationCap, ShieldCheck } from "lucide-react";
+import { SchoolLogo } from "@/components/SchoolLogo";
 import { useAuth } from "@/hooks/useAuth";
 import { useProfile } from "@/hooks/useProfile";
 import { useIsAdmin } from "@/hooks/useIsAdmin";
@@ -22,9 +23,7 @@ export function ClassroomEndedPage() {
   return (
     <main className="flex min-h-screen items-center justify-center bg-slate-100 dark:bg-slate-950 px-4 py-8 text-slate-800 dark:text-slate-100" dir="rtl">
       <section className="w-full max-w-lg rounded-3xl border border-slate-200 dark:border-slate-700/70 bg-white/95 dark:bg-slate-900 p-8 text-center shadow-2xl shadow-black/10 dark:shadow-black/30 backdrop-blur-md">
-        <div className="mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-full bg-indigo-100 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
-          <DoorOpen className="h-8 w-8" aria-hidden="true" />
-        </div>
+        <SchoolLogo className="mx-auto mb-5 w-44 sm:w-48" />
         <h1 className="text-2xl font-black text-slate-900 dark:text-white">
           {wasRemoved ? "הוסרת מהכיתה" : leftClassroom ? "יצאת מהכיתה" : "השיעור הסתיים"}
         </h1>

@@ -4,6 +4,7 @@ import { GraduationCap, Home, LogOut, UserRound } from "lucide-react";
 import { useOnlinePresence } from "@/hooks/usePresence";
 import { useProfile } from "@/hooks/useProfile";
 import { KidAvatar } from "@/components/KidAvatar";
+import { SchoolLogo } from "@/components/SchoolLogo";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { discardMySoloWaitingSessions } from "@/lib/pausedSessionActions";
 import { supabase } from "@/lib/supabase";
@@ -69,13 +70,15 @@ export function KidDesktopShell({
         <header className="rounded-3xl border border-slate-200/90 bg-white/85 shadow-[0_4px_24px_rgba(15,23,42,0.06)] dark:border-white/10 dark:bg-white/5 dark:shadow-[0_4px_24px_rgba(0,0,0,0.4)] backdrop-blur-md px-4 py-3.5 sm:px-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
 
-            {/* Left side: Avatar + greeting */}
-            <div className="flex items-center gap-3 min-w-0">
+            <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+              <div className="shrink-0 border-e border-slate-200 pe-2 dark:border-white/10 sm:pe-3">
+                <SchoolLogo className="w-16 sm:w-24" />
+              </div>
               {profile && (
                 <div className="animate-kid-float shrink-0">
                   <KidAvatar
                     profile={profile}
-                    className="size-12 min-h-[48px] min-w-[48px] rounded-2xl border-2 border-slate-300 dark:border-white/30 shadow-lg"
+                    className="size-10 min-h-10 min-w-10 rounded-2xl border-2 border-slate-300 shadow-lg dark:border-white/30 sm:size-12 sm:min-h-12 sm:min-w-12"
                   />
                 </div>
               )}
@@ -85,7 +88,7 @@ export function KidDesktopShell({
                     ? `שלום, ${profile.full_name} 👋 · כיתה ${profile.grade}`
                     : "אזור משחקים"}
                 </p>
-                <h1 className="truncate text-lg font-black text-slate-900 dark:text-white sm:text-xl leading-tight">
+                <h1 className="break-words text-base font-black leading-tight text-slate-900 dark:text-white sm:truncate sm:text-xl">
                   {title}
                 </h1>
                 {subtitle ? (

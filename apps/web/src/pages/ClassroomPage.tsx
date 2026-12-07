@@ -27,6 +27,7 @@ import {
 import { ClassroomPresentationReceiver } from "@/components/ClassroomPresentationReceiver";
 import { ClassroomSignInDialog } from "@/components/ClassroomSignInDialog";
 import { ClassroomSidePanel } from "@/components/ClassroomSidePanel";
+import { SchoolLogo } from "@/components/SchoolLogo";
 import {
   ClassroomCameraRail,
   type ClassroomCameraParticipant
@@ -2257,8 +2258,11 @@ export function ClassroomPage() {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 dark:bg-slate-950 p-6">
         <div className="max-w-md rounded-2xl border border-rose-300 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 p-6 text-center shadow-2xl backdrop-blur-md">
-          <AlertCircle className="mx-auto mb-3 size-12 text-rose-600 dark:text-rose-400" />
-          <h2 className="text-xl font-black text-rose-800 dark:text-rose-200">לא ניתן להתחבר לכיתה</h2>
+          <SchoolLogo className="mx-auto mb-4 w-40" />
+          <h2 className="flex items-center justify-center gap-2 text-xl font-black text-rose-800 dark:text-rose-200">
+            <AlertCircle className="size-5 shrink-0" aria-hidden />
+            לא ניתן להתחבר לכיתה
+          </h2>
           <p className="mt-2 text-sm text-rose-700/90 dark:text-rose-300/80">{sessionError}</p>
           <button
             className="mt-6 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 font-bold text-white text-xs shadow-sm"
@@ -2324,24 +2328,28 @@ export function ClassroomPage() {
       {/* HEADER BAR */}
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800/80 bg-white/90 dark:bg-slate-900/60 px-3 py-2.5 sm:px-4 backdrop-blur-md shrink-0 shadow-sm">
         <div className="flex min-w-0 items-center gap-3">
-          <div className="size-9 rounded-xl bg-indigo-50 border border-indigo-200 dark:bg-indigo-600/20 dark:border-indigo-500/30 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shadow-sm">
-            <Radio className="size-4 animate-pulse" />
-          </div>
-          <div>
-            <h1 className="flex max-w-[15rem] items-center gap-2 truncate text-base font-black text-slate-900 dark:text-white sm:max-w-[24rem]">
-              {classroomTitle}
+          {connState === "connected" ? (
+            <SchoolLogo className="w-[4.5rem] sm:w-24" />
+          ) : (
+            <div className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-600 shadow-sm dark:border-indigo-500/30 dark:bg-indigo-600/20 dark:text-indigo-400">
+              <Radio className="size-4 animate-pulse" aria-hidden />
+            </div>
+          )}
+          <div className="min-w-0">
+            <h1 className="flex max-w-[15rem] items-center gap-2 text-base font-black text-slate-900 dark:text-white sm:max-w-[24rem]">
+              <span className="truncate">{classroomTitle}</span>
               {isHost && (
-                <span className="rounded-md bg-amber-100 dark:bg-amber-500/20 border border-amber-300 dark:border-amber-500/30 px-2 py-0.5 text-xs font-bold text-amber-800 dark:text-amber-300 flex items-center gap-1">
+                <span className="shrink-0 rounded-md bg-amber-100 dark:bg-amber-500/20 border border-amber-300 dark:border-amber-500/30 px-2 py-0.5 text-xs font-bold text-amber-800 dark:text-amber-300 flex items-center gap-1">
                   <Crown className="size-3" /> מנחה
                 </span>
               )}
               {isStealthAdmin && (
-                <span className="rounded-md bg-indigo-100 dark:bg-indigo-500/20 border border-indigo-300 dark:border-indigo-500/30 px-2 py-0.5 text-xs font-bold text-indigo-800 dark:text-indigo-300">
+                <span className="shrink-0 rounded-md bg-indigo-100 dark:bg-indigo-500/20 border border-indigo-300 dark:border-indigo-500/30 px-2 py-0.5 text-xs font-bold text-indigo-800 dark:text-indigo-300">
                   🕵️ צופה בסתר
                 </span>
               )}
             </h1>
-            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+            <p className="truncate text-xs font-semibold text-slate-500 dark:text-slate-400">
               מנחה: {sessionData?.teacher_name}
             </p>
           </div>
@@ -2542,9 +2550,7 @@ export function ClassroomPage() {
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 sm:p-6">
           <div className="m-auto w-full max-w-md shrink-0 rounded-3xl border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/80 p-5 shadow-xl backdrop-blur-xl sm:p-8">
             <div className="mb-5 text-center">
-              <div className="size-16 rounded-2xl bg-indigo-50 border border-indigo-200 dark:bg-indigo-500/10 dark:border-indigo-500/20 flex items-center justify-center mx-auto mb-3 text-indigo-600 dark:text-indigo-400 shadow-sm">
-                <VideoIcon className="size-8" />
-              </div>
+              <SchoolLogo className="mx-auto mb-3 w-40 sm:w-48" />
               <h2 className="text-xl font-black text-slate-900 dark:text-white">הצטרפות לכיתה הווירטואלית</h2>
             </div>
 
