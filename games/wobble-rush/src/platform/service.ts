@@ -728,27 +728,33 @@ export function createPlatformService(options: PlatformServiceOptions) {
       lastMaintenance = now
       void (async () => {
         for (const [sessionId, room] of rooms) {
-          await room
-            .run(() => room.maintain(now))
-            .catch(() => {
-              room.pause()
-              platformLog("error", "WOBBLE_MAINTENANCE_FAILED", { sessionId })
-            })
-          if (room.emptySince !== null && now - room.emptySince >= 30_000 && room.saved) {
+          await room.run(async () => {
+            let failureEvent = "WOBBLE_MAINTENANCE_FAILED"
             try {
-              await room.run(() => room.hibernate())
-              for (const observer of room.observers.values())
-                disconnect(sessionId, observer.userId, "SESSION_SAVED")
-              rooms.delete(sessionId)
-              platformLog("info", "WOBBLE_ROOM_HIBERNATED", {
-                sessionId,
-                saved: true,
-                activeRooms: rooms.size,
-              })
+              await room.maintain(now)
+              if (!room.retirementReason) {
+                if (room.emptySince === null || now - room.emptySince < 30_000 || !room.saved) return
+                failureEvent = "WOBBLE_HIBERNATE_FAILED"
+                await room.hibernate()
+              }
             } catch {
-              platformLog("error", "WOBBLE_HIBERNATE_FAILED", { sessionId })
+              if (!room.retirementReason) {
+                room.pause()
+                platformLog("error", failureEvent, { sessionId })
+                return
+              }
             }
-          }
+            if (rooms.get(sessionId) !== room) return
+            rooms.delete(sessionId)
+            if (room.retirementReason !== "HIBERNATED") return
+            for (const observer of room.observers.values())
+              disconnect(sessionId, observer.userId, "SESSION_SAVED")
+            platformLog("info", "WOBBLE_ROOM_HIBERNATED", {
+              sessionId,
+              saved: true,
+              activeRooms: rooms.size,
+            })
+          })
         }
       })()
         .finally(() => {

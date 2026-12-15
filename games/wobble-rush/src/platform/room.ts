@@ -43,6 +43,7 @@ export class PlaygroundWobbleRoom {
   readonly accepted: Checkpoint["results"] = []
   paused = false
   ended = false
+  retirementReason: "ALLOCATION_CHANGED" | "SESSION_COMPLETED" | "HIBERNATED" | null = null
   saved = false
   emptySince: number | null = Date.now()
   private pauseAt = 0
@@ -148,6 +149,7 @@ export class PlaygroundWobbleRoom {
 
   assertAdmission(admission: Admission): void {
     const id = admission.profile.userId
+    if (this.retirementReason === "HIBERNATED") throw new AdmissionError("ROOM_UNAVAILABLE", 503)
     if (this.ended) throw new AdmissionError("SESSION_COMPLETED", 409)
     if (this.blocked.has(id)) throw new AdmissionError("REMOVED_FROM_ROOM")
     if (admission.observer) {
@@ -272,6 +274,7 @@ export class PlaygroundWobbleRoom {
   }
 
   async detached(userId: string): Promise<void> {
+    if (this.retirementReason) return
     if (this.observers.delete(userId)) {
       await this.persist(false)
       this.publish()
@@ -708,18 +711,31 @@ export class PlaygroundWobbleRoom {
     }
   }
 
+  private retireIfStale(fresh: PlatformSession): boolean {
+    if (fresh.game_state?.allocationId !== this.allocationId)
+      this.retirementReason = "ALLOCATION_CHANGED"
+    // A rematch starts from the completed game until its first write succeeds.
+    else if (fresh.status === "completed" && !this.isComplete() && !this.rematchPreparing)
+      this.retirementReason = "SESSION_COMPLETED"
+    else return false
+
+    this.ended = true
+    for (const member of this.connected())
+      this.ports.disconnect(member.userId, "SESSION_COMPLETED")
+    for (const observer of this.observers.values())
+      this.ports.disconnect(observer.userId, "SESSION_COMPLETED")
+    platformLog("info", "WOBBLE_ROOM_RETIRED", {
+      sessionId: this.session.id,
+      reason: this.retirementReason,
+    })
+    return true
+  }
+
   async maintain(now = Date.now()): Promise<void> {
+    if (this.retirementReason) return
     await this.settleRematch(now)
     const fresh = await this.gateway.session(this.session.id)
-    if (
-      fresh.game_state?.allocationId !== this.allocationId ||
-      (fresh.status === "completed" && !this.isComplete())
-    ) {
-      this.ended = true
-      for (const member of this.connected())
-        this.ports.disconnect(member.userId, "SESSION_COMPLETED")
-      return
-    }
+    if (this.retireIfStale(fresh)) return
     this.session = fresh
     for (const member of [...this.members.values()]) {
       if (!fresh.player_ids.includes(member.userId)) {
@@ -774,12 +790,15 @@ export class PlaygroundWobbleRoom {
   async persist(
     activity: boolean,
     extra: Record<string, unknown> = {},
-    { leaseOnly = false, pauseOnFailure = true } = {},
+    { leaseOnly = false, pauseOnFailure = true, release = false } = {},
   ): Promise<void> {
+    if (this.retirementReason) return
     const now = Date.now()
     const previous = await this.gateway.session(this.session.id)
-    if (previous.game_state?.allocationId !== this.allocationId)
+    if (this.retireIfStale(previous)) {
+      if (release) return
       throw new AdmissionError("SESSION_CHANGED", 409)
+    }
     // A concurrent saved-roster removal must never be resurrected by a heartbeat.
     for (const id of this.session.player_ids)
       if (!previous.player_ids.includes(id) && this.members.has(id))
@@ -812,7 +831,7 @@ export class PlaygroundWobbleRoom {
       })
     }
     const members = [...this.members.values()]
-    const connected = this.connected()
+    const connected = release ? [] : this.connected()
     const host = this.members.get(this.hostId)
     const status =
       this.ended || this.isComplete()
@@ -850,11 +869,12 @@ export class PlaygroundWobbleRoom {
           wobble: true,
           version: 1,
           allocationId: this.allocationId,
-          leaseUntil: this.ended ? 0 : now + 60_000,
+          leaseUntil: this.ended || release ? 0 : now + 60_000,
           checkpoint,
         },
         ...extra,
       })
+      if (release) this.retirementReason = "HIBERNATED"
       this.checkpoint = checkpoint
       this.saved = true
       if (writesCheckpoint) this.resultsDirty = false
@@ -921,14 +941,8 @@ export class PlaygroundWobbleRoom {
     }
   }
   async hibernate(): Promise<void> {
+    if (this.retirementReason) return
     if (!this.ended && !this.isComplete()) this.pause()
-    await this.persist(false)
-    const previous = await this.gateway.session(this.session.id)
-    if (previous.game_state?.allocationId === this.allocationId)
-      await this.gateway.update(previous, {
-        connected_player_ids: [],
-        connected_player_names: [],
-        game_state: { ...previous.game_state, leaseUntil: 0 },
-      })
+    await this.persist(false, {}, { release: true })
   }
 }

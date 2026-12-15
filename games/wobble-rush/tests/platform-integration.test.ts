@@ -757,20 +757,68 @@ afterEach(async () => {
   }
 })
 
-// The production defect is still open. Promote this to a normal test when terminal rooms are evicted.
-test.failing("an externally completed paused race is evicted without rewriting its checkpoint", async () => {
+test("ownership transfer retires players and observers before delayed saves", async () => {
+  const { gateway, room, disconnected } = await fixture()
+  await room.attach(await gateway.admit(PROFILE(TEACHER), SESSION, true))
+  required(gateway.row.game_state).allocationId = randomUUID()
+  const update = spyOn(gateway, "update")
+  await room.maintain()
+  expect(room.retirementReason).toBe("ALLOCATION_CHANGED")
+  expect(disconnected.map(({ id }) => id).sort()).toEqual([HOST, GUEST, TEACHER].sort())
+  await room.detached(HOST)
+  await room.detached(TEACHER)
+  await room.persist(true)
+  await room.hibernate()
+  expect(update).not.toHaveBeenCalled()
+})
+
+test("shutdown respects external completion even with an unchanged roster", async () => {
+  const { gateway, room } = await fixture()
+  gateway.row.status = "completed"
+  const update = spyOn(gateway, "update")
+  await room.hibernate()
+  expect(room.retirementReason).toBe("SESSION_COMPLETED")
+  expect(update).not.toHaveBeenCalled()
+})
+
+test("late observer disconnect cannot renew a released lease", async () => {
+  const { gateway, room } = await fixture()
+  await room.attach(await gateway.admit(PROFILE(TEACHER), SESSION, true))
+  await room.detached(GUEST)
+  await room.detached(HOST)
+  const update = spyOn(gateway, "update")
+  await room.hibernate()
+  await room.detached(TEACHER)
+  expect(update).toHaveBeenCalledTimes(1)
+  expect(gateway.row.game_state?.leaseUntil).toBe(0)
+})
+
+test("a failed hibernation can retry without losing the lease", async () => {
+  const { gateway, room } = await fixture()
+  await room.detached(GUEST)
+  await room.detached(HOST)
+  const previous = structuredClone(gateway.row)
+  gateway.fail = true
+  await expect(room.hibernate()).rejects.toThrow("PLATFORM_UNAVAILABLE")
+  expect(room.retirementReason).toBeNull()
+  expect(gateway.row).toEqual(previous)
+  await room.maintain()
+  await room.hibernate()
+  expect(gateway.row.game_state?.leaseUntil).toBe(0)
+})
+
+test("an externally completed paused race is evicted without rewriting its checkpoint", async () => {
   const { gateway, room } = await fixture()
   await room.control(PROFILE(HOST), { action: "start" })
   room.step(Date.now() + 3100)
   await room.detached(GUEST)
   await room.detached(HOST)
-  room.emptySince = Date.now() - 31_000
-  const checkpoint = structuredClone(gateway.row.game_state?.checkpoint)
+  const update = spyOn(gateway, "update")
   gateway.row.status = "completed"
   gateway.row.player_ids = [HOST]
   gateway.row.player_names = [PROFILE(HOST).name]
 
-  captureLogs()
+  const logs = captureLogs()
   const service = createPlatformService({
     gateway,
     secret: SECRET,
@@ -781,8 +829,10 @@ test.failing("an externally completed paused race is evicted without rewriting i
   services.push(service)
   service.rooms.set(SESSION, room)
   try {
-    await Bun.sleep(250)
-    expect(gateway.row.game_state?.checkpoint).toEqual(checkpoint)
+    for (let attempt = 0; attempt < 100 && service.rooms.has(SESSION); attempt++)
+      await Bun.sleep(10)
+    expect(update).not.toHaveBeenCalled()
+    expect(logs.some((log) => log.context.event === "WOBBLE_ROOM_RETIRED")).toBe(true)
     expect(gateway.row.player_ids).toEqual([HOST])
     expect(service.rooms.has(SESSION)).toBe(false)
   } finally {
