@@ -13,7 +13,7 @@ import { canonical, RoomCheckpoints } from "../src/platform/checkpoint"
 import { PlatformGateway } from "../src/platform/gateway"
 import { platformLogger } from "../src/platform/logging"
 import { PlaygroundWobbleRoom } from "../src/platform/room"
-import { createPlatformService } from "../src/platform/service"
+import { createPlatformService, type PlatformServiceOptions } from "../src/platform/service"
 import { LaunchTickets } from "../src/platform/tickets"
 import { FIXED_STEP_SEC, NET } from "../src/shared/constants"
 import {
@@ -91,6 +91,7 @@ class FakeGateway extends PlatformGateway {
     _id: string,
     observer: boolean,
     invitationCode?: string,
+    isSavedWaitingLobby?: (session: PlatformSession) => boolean,
   ) {
     return enforceAdmission({
       profile,
@@ -99,6 +100,7 @@ class FakeGateway extends PlatformGateway {
       invitationCode,
       challenged: false,
       withinRecess: await this.withinRecess(profile),
+      isSavedWaitingLobby,
     })
   }
   override async update(
@@ -504,7 +506,7 @@ describe("Wobble app admission and persistence", () => {
       expect(room.view(HOST).results.every((row) => row.timeMs !== null)).toBe(true)
       if (round === 0) {
         // A lease heartbeat and a failed result save must not claim completion.
-        await room.persist(false, {}, true)
+        await room.persist(false, {}, { leaseOnly: true })
         expect(logs.filter((log) => log.context.event === "WOBBLE_RACE_COMPLETED")).toHaveLength(0)
         gateway.fail = true
         await expect(room.saveResults()).rejects.toThrow("PLATFORM_UNAVAILABLE")
@@ -730,7 +732,7 @@ describe("Wobble app admission and persistence", () => {
     expect(gateway.row.player_ids).toEqual([HOST, GUEST])
     expect(gateway.row.connected_player_ids).toEqual([])
     const activity = gateway.row.last_activity
-    await room.persist(false, {}, true)
+    await room.persist(false, {}, { leaseOnly: true })
     expect(gateway.row.last_activity).toBe(activity)
     await room.hibernate()
     expect(gateway.row.game_state?.leaseUntil).toBe(0)
@@ -882,28 +884,144 @@ test("an expired initial allocation without a first checkpoint can retry without
   expect(service.rooms.get(SESSION)?.engine.state.phase).toBe("lobby")
   expect(gateway.row.game_state?.allocationId).not.toBe("abandoned-first-launch")
 })
+async function startJoinService(
+  gateway: FakeGateway,
+  revokeVoice?: PlatformServiceOptions["revokeVoice"],
+) {
+  const service = createPlatformService({
+    gateway,
+    secret: SECRET,
+    origins: ["http://app.test"],
+    clientDir: "dist/client",
+    release: "integration-test",
+    ...(revokeVoice ? { revokeVoice } : {}),
+  })
+  services.push(service)
+  await new Promise<void>((done) => service.server.listen(0, "127.0.0.1", done))
+  return { service, url: `http://127.0.0.1:${(service.server.address() as AddressInfo).port}` }
+}
+
+async function requestJoinTicket(url: string, id: string) {
+  return fetch(`${url}/api/wobble/launch`, {
+    method: "POST",
+    headers: {
+      Origin: "http://app.test",
+      Authorization: `Bearer ${id}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ sessionId: SESSION }),
+  })
+}
+
+async function attachWithTicket(url: string, ticket: string) {
+  const socket = new WebSocket(`${url.replace("http", "ws")}/app-ws/${SESSION}`, {
+    headers: { Origin: "http://app.test" },
+  })
+  const messages: Record<string, unknown>[] = []
+  const closed = new Promise<void>((done) => socket.once("close", () => done()))
+  const reply = await new Promise<Record<string, unknown>>((done, reject) => {
+    socket.on("error", reject)
+    socket.once("close", () => reject(new Error("Socket closed before attach reply")))
+    socket.on("message", (data) => {
+      const message = JSON.parse(data.toString())
+      messages.push(message)
+      if (message.type === "authority") socket.send(JSON.stringify({ type: "attach", ticket }))
+      if (message.type === "platform" || message.type === "error") done(message)
+    })
+  })
+  return { socket, messages, reply, closed }
+}
+
+async function join(url: string, id: string) {
+  const response = await requestJoinTicket(url, id)
+  expect(response.status).toBe(200)
+  const { ticket } = (await response.json()) as { ticket: string }
+  const attached = await attachWithTicket(url, ticket)
+  expect(attached.reply.type).toBe("platform")
+  attached.socket.send(JSON.stringify({ type: "control", control: { action: "loaded" } }))
+  return attached
+}
+
+test.each(["waiting", "paused"])(
+  "a saved lobby marked %s still admits a new racer",
+  async (status) => {
+    captureLogs()
+    const clock = spyOn(Date, "now").mockReturnValue(10_000)
+    try {
+      const { gateway, room } = await fixture()
+      await room.detached(HOST)
+      await room.detached(GUEST)
+      await room.hibernate()
+      gateway.row.status = status
+      const { url } = await startJoinService(gateway)
+      const client = await join(url, LATE)
+      expect(client.messages.some((message) => message.type === "welcome")).toBe(true)
+      expect(gateway.row.status).toBe("waiting")
+      expect(gateway.row.connected_player_ids).toEqual([LATE])
+    } finally {
+      clock.mockRestore()
+    }
+  },
+)
+
+test("a saved race still denies new racers at launch", async () => {
+  captureLogs()
+  const { gateway, room } = await fixture()
+  await room.control(PROFILE(HOST), { action: "start" })
+  await room.detached(HOST)
+  await room.detached(GUEST)
+  await room.hibernate()
+  const { service, url } = await startJoinService(gateway)
+  const response = await requestJoinTicket(url, LATE)
+  expect(response.status).toBe(403)
+  expect(await response.json()).toEqual({ code: "NOT_IN_ROSTER" })
+  expect(service.rooms.has(SESSION)).toBe(false)
+})
+
+test("an unsuccessful attach sends only an error and keeps the existing connection and roster", async () => {
+  captureLogs()
+  const gateway = new FakeGateway()
+  const { service, url } = await startJoinService(gateway)
+  const originalHost = await join(url, HOST)
+  const room = required(service.rooms.get(SESSION))
+  for (const id of [HOST, GUEST]) {
+    const response = await requestJoinTicket(url, id)
+    const { ticket } = (await response.json()) as { ticket: string }
+    gateway.fail = true
+    const { messages, reply, closed } = await attachWithTicket(url, ticket)
+    await closed
+    expect(reply.code).toBe("PLATFORM_UNAVAILABLE")
+    expect(messages.map((message) => message.type)).toEqual(["authority", "error"])
+    expect(originalHost.socket.readyState).toBe(WebSocket.OPEN)
+    expect([...room.members.keys()]).toEqual([HOST])
+    expect(room.engine.state.players.map((player) => player.id)).toEqual([asPlayerId(HOST)])
+    expect(gateway.row.connected_player_ids).toEqual([HOST])
+    expect(room.paused).toBe(false)
+  }
+  await join(url, GUEST)
+  expect(gateway.row.connected_player_ids).toEqual([HOST, GUEST])
+})
+
+test("a database active-game conflict maps to a specific error without exposing other exceptions", async () => {
+  captureLogs()
+  for (const message of ["PLAYER_IN_ANOTHER_GAME", "private error details"]) {
+    const gateway = new PlatformGateway("https://example.invalid", "test-only", async () =>
+      Response.json({ code: "P0001", message }, { status: 400 }),
+    )
+    const code = message === "PLAYER_IN_ANOTHER_GAME" ? message : "PLATFORM_UNAVAILABLE"
+    const update = gateway.update(session(), { connected_player_ids: [HOST] })
+    await expect(update).rejects.toMatchObject({ code })
+  }
+})
+
 test("real HTTP/WS launch rejects anonymous entry, authenticates two racers, reconnects stable actors and restores after service drain", async () => {
   const logs = captureLogs()
   const gateway = new FakeGateway()
   const revoked: string[] = []
-  const start = async () => {
-    const service = createPlatformService({
-      gateway,
-      secret: SECRET,
-      origins: ["http://app.test"],
-      clientDir: "dist/client",
-      release: "integration-test",
-      revokeVoice: async (_sessionId, userId) => {
-        revoked.push(userId)
-      },
+  const start = () =>
+    startJoinService(gateway, async (_sessionId, userId) => {
+      revoked.push(userId)
     })
-    services.push(service)
-    await new Promise<void>((done) => service.server.listen(0, "127.0.0.1", done))
-    return {
-      service,
-      url: `http://127.0.0.1:${(service.server.address() as AddressInfo).port}`,
-    }
-  }
   const { service, url } = await start()
   expect((await fetch(`${url}/api/rooms`, { method: "POST" })).status).toBe(404)
   expect(
@@ -914,35 +1032,6 @@ test("real HTTP/WS launch rejects anonymous entry, authenticates two racers, rec
       })
     ).status,
   ).toBe(403)
-  async function join(base: string, id: string) {
-    const response = await fetch(`${base}/api/wobble/launch`, {
-      method: "POST",
-      headers: {
-        Origin: "http://app.test",
-        Authorization: `Bearer ${id}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ sessionId: SESSION }),
-    })
-    expect(response.status).toBe(200)
-    const launch = (await response.json()) as { ticket: string }
-    const socket = new WebSocket(`${base.replace("http", "ws")}/app-ws/${SESSION}`, {
-      headers: { Origin: "http://app.test" },
-    })
-    const messages: Record<string, unknown>[] = []
-    await new Promise<void>((done, reject) => {
-      socket.on("error", reject)
-      socket.on("message", (data) => {
-        const message = JSON.parse(data.toString())
-        messages.push(message)
-        if (message.type === "authority")
-          socket.send(JSON.stringify({ type: "attach", ticket: launch.ticket }))
-        if (message.type === "platform") done()
-      })
-    })
-    socket.send(JSON.stringify({ type: "control", control: { action: "loaded" } }))
-    return { socket, messages }
-  }
   const host = await join(url, HOST),
     guest = await join(url, GUEST)
   await Bun.sleep(50)

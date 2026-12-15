@@ -1,5 +1,5 @@
-import { resolveRematch } from "../../../../packages/game-logic/src/rematch"
 import { randomInt, randomUUID } from "node:crypto"
+import { resolveRematch } from "../../../../packages/game-logic/src/rematch"
 import { RaceRoom } from "../engine/room"
 import {
   ACTION_CONTENT,
@@ -14,7 +14,7 @@ import { RUNNER_COLORS } from "../shared/course-palette"
 import type { PlatformControl, PlatformMember, WobbleView } from "../shared/platform-protocol"
 import { generateRoomCode } from "../shared/room-code"
 import { buildResults, phaseMessage, rosterMessage } from "../shared/room-messages"
-import { sessionForRoom } from "../shared/session"
+import { isInitialLobby, sessionForRoom } from "../shared/session"
 import { asPlayerId, asRoomCode } from "../shared/types"
 import { winnerAnnouncement } from "../shared/winner-announcement"
 import {
@@ -118,7 +118,7 @@ export class PlaygroundWobbleRoom {
       }
       for (const actor of saved.frame?.actors ?? [])
         if (!actor.npc && !this.members.has(actor.id)) this.engine.race?.remove(actor.id)
-      this.paused = saved.state.phase !== "lobby" || sessionForRoom(saved.state).round !== 0
+      this.paused = !isInitialLobby(saved.state)
       this.saved = true
       this.pauseAt = Date.now()
       if (saved.countdownRemainingMs !== null)
@@ -156,22 +156,21 @@ export class PlaygroundWobbleRoom {
       throw new AdmissionError("ROOM_FULL")
   }
 
-  async attach(admission: Admission): Promise<void> {
+  async attach(admission: Admission, onPersisted?: () => void): Promise<void> {
     this.assertAdmission(admission)
     const { profile } = admission
-    const reconnecting = this.roles.has(profile.userId)
-    this.roles.set(profile.userId, profile.role)
-    this.grades.set(profile.userId, profile.grade)
-    if (admission.observer) this.observers.set(profile.userId, profile)
-    else {
-      const existing = this.members.get(profile.userId)
-      const cup = sessionForRoom(this.engine.state)
-      const initialLobby = this.engine.state.phase === "lobby" && cup.round === 0
-      if (initialLobby) this.paused = false
+    const { userId } = profile
+    const reconnecting = this.roles.has(userId)
+    const existing = this.members.get(userId)
+    const previousGrade = this.grades.get(userId)
+    const previousHost = this.hostId
+    const initialLobby = isInitialLobby(this.engine.state)
+    let addedActor = false
+    if (!admission.observer) {
       const pending =
         existing?.lobbyRejoin && initialLobby ? false : (existing?.pending ?? !initialLobby)
       const member: Member = {
-        userId: profile.userId,
+        userId,
         name: profile.name,
         colorIndex: existing?.colorIndex ?? this.freeColor(),
         connected: true,
@@ -180,25 +179,44 @@ export class PlaygroundWobbleRoom {
         lobbyRejoin: false,
         disconnectedAt: null,
       }
-      this.members.set(profile.userId, member)
-      this.emptySince = null
-      if (!pending) this.addActor(member)
-      if (!this.members.has(this.hostId)) this.hostId = profile.userId
+      this.members.set(userId, member)
+      this.grades.set(userId, profile.grade)
+      if (!pending) addedActor = this.addActor(member)
+      if (!this.members.has(this.hostId)) this.hostId = userId
     }
-    try { await this.persist(true) }
-    catch (error) {
-      const member = this.members.get(profile.userId)
-      if (member && !admission.observer) { member.connected = false; member.loaded = false }
-      this.observers.delete(profile.userId)
+    try {
+      await this.persist(true, {}, { pauseOnFailure: false })
+    } catch (error) {
+      if (!admission.observer) {
+        if (existing) this.members.set(userId, existing)
+        else this.members.delete(userId)
+        if (previousGrade === undefined) this.grades.delete(userId)
+        else this.grades.set(userId, previousGrade)
+        this.hostId = previousHost
+        if (addedActor)
+          this.engine.state = {
+            ...this.engine.state,
+            players: this.engine.state.players.filter((player) => player.id !== asPlayerId(userId)),
+          }
+      }
       throw error
     }
-    this.restore(profile.userId)
+    this.roles.set(userId, profile.role)
+    if (admission.observer) {
+      this.grades.set(userId, profile.grade)
+      this.observers.set(userId, profile)
+    } else {
+      if (initialLobby) this.paused = false
+      this.emptySince = null
+    }
+    onPersisted?.()
+    this.restore(userId)
     this.publish()
     platformLog("info", reconnecting ? "WOBBLE_PLAYER_RECONNECTED" : "WOBBLE_PLAYER_JOINED", {
       sessionId: this.session.id,
-      userId: profile.userId,
+      userId,
       observer: admission.observer,
-      pending: this.members.get(profile.userId)?.pending ?? false,
+      pending: this.members.get(userId)?.pending ?? false,
       phase: this.engine.state.phase,
       correlationId: admission.correlationId,
     })
@@ -209,9 +227,9 @@ export class PlaygroundWobbleRoom {
     for (let index = 0; index < 8; index++) if (!used.has(index)) return index
     return 0
   }
-  private addActor(member: Member): void {
+  private addActor(member: Member): boolean {
     const id = asPlayerId(member.userId)
-    if (this.engine.state.players.some((player) => player.id === id)) return
+    if (this.engine.state.players.some((player) => player.id === id)) return false
     this.engine.state = {
       ...this.engine.state,
       players: [
@@ -227,6 +245,7 @@ export class PlaygroundWobbleRoom {
         },
       ],
     }
+    return true
   }
 
   restore(userId: string): void {
@@ -259,7 +278,7 @@ export class PlaygroundWobbleRoom {
       return
     }
     const member = this.members.get(userId)
-    if (!member) return
+    if (!member?.connected) return
     member.connected = false
     member.loaded = false
     member.disconnectedAt = Date.now()
@@ -725,8 +744,7 @@ export class PlaygroundWobbleRoom {
         !member.pending
       ) {
         member.pending = true
-        member.lobbyRejoin =
-          this.engine.state.phase === "lobby" && sessionForRoom(this.engine.state).round === 0
+        member.lobbyRejoin = isInitialLobby(this.engine.state)
         this.engine.leave(asPlayerId(member.userId), now)
         if (member.userId === this.hostId)
           this.hostId =
@@ -748,14 +766,15 @@ export class PlaygroundWobbleRoom {
     }
     if (!this.saved || this.resultsDirty || (!this.paused && now - this.lastSave >= 15_000))
       await this.persist(false)
-    else if (now - this.lastLease >= 15_000 && !this.ended) await this.persist(false, {}, true)
+    else if (now - this.lastLease >= 15_000 && !this.ended)
+      await this.persist(false, {}, { leaseOnly: true })
     this.publish()
   }
 
   async persist(
     activity: boolean,
     extra: Record<string, unknown> = {},
-    leaseOnly = false,
+    { leaseOnly = false, pauseOnFailure = true } = {},
   ): Promise<void> {
     const now = Date.now()
     const previous = await this.gateway.session(this.session.id)
@@ -798,7 +817,7 @@ export class PlaygroundWobbleRoom {
     const status =
       this.ended || this.isComplete()
         ? "completed"
-        : this.engine.state.phase === "lobby" && sessionForRoom(this.engine.state).round === 0
+        : isInitialLobby(this.engine.state)
           ? "waiting"
           : this.paused ? "paused" : "playing"
     if ((this.ended || this.isComplete()) && !this.completedAt)
@@ -843,12 +862,12 @@ export class PlaygroundWobbleRoom {
       this.lastLease = now
       if (!leaseOnly) this.lastSave = now
     } catch (error) {
-      this.saved = false
-      this.pause()
-      platformLog("error", "WOBBLE_SAVE_FAILED", {
-        sessionId: this.session.id,
-        code: error instanceof AdmissionError ? error.code : "SAVE_FAILED",
-      })
+      const code = error instanceof AdmissionError ? error.code : "SAVE_FAILED"
+      if (code !== "PLAYER_IN_ANOTHER_GAME" || pauseOnFailure) {
+        this.saved = false
+        if (pauseOnFailure) this.pause()
+        platformLog("error", "WOBBLE_SAVE_FAILED", { sessionId: this.session.id, code })
+      }
       throw error
     }
   }

@@ -24,7 +24,7 @@ export class PlatformGateway {
   constructor(
     private readonly url: string,
     private readonly key: string,
-    private readonly request: typeof fetch = fetch,
+    private readonly request: (url: string, init?: RequestInit) => Promise<Response> = fetch,
   ) {
     if (!url || !key) throw new Error("SUPABASE_URL and SUPABASE_SECRET_KEY are required")
   }
@@ -51,7 +51,18 @@ export class PlatformGateway {
       throw new AdmissionError("PLATFORM_UNAVAILABLE", 503)
     }
     if (!response.ok) {
-      const detail = (await response.json().catch(() => null)) as { code?: unknown } | null
+      const detail = (await response.json().catch(() => null)) as {
+        code?: unknown
+        message?: unknown
+      } | null
+      if (
+        init.method === "PATCH" &&
+        path.startsWith("game_sessions?") &&
+        detail?.code === "P0001" &&
+        detail.message === "PLAYER_IN_ANOTHER_GAME"
+      )
+        throw new AdmissionError("PLAYER_IN_ANOTHER_GAME", 409)
+
       platformLog("error", "WOBBLE_DATABASE_REQUEST_FAILED", {
         resource: path.split("?")[0],
         method: init.method ?? "GET",
@@ -138,6 +149,7 @@ export class PlatformGateway {
     sessionId: string,
     observer: boolean,
     invitationCode?: string,
+    isSavedWaitingLobby?: (session: PlatformSession) => boolean,
   ): Promise<Admission> {
     const session = await this.session(sessionId)
     let challenged = false
@@ -159,6 +171,7 @@ export class PlatformGateway {
       invitationCode,
       challenged,
       withinRecess: profile.role !== "kid" || (await this.withinRecess(profile)),
+      isSavedWaitingLobby,
     })
   }
 

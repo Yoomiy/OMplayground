@@ -36,6 +36,7 @@ export class AppSessionLink implements SessionTransport {
   async connect(ticket: string): Promise<void> {
     this.close()
     const generation = this.generation
+    let welcomed = false
     const client = new NetClient(
       {
         onMessage: (message) => {
@@ -44,6 +45,7 @@ export class AppSessionLink implements SessionTransport {
             this.callbacks.error(message.code)
             return
           }
+          if (message.type === "welcome") welcomed = true
           dispatchSessionMessage(this.events, message)
         },
         onClose: (_reason, code) => {
@@ -71,6 +73,7 @@ export class AppSessionLink implements SessionTransport {
             return false
           const view = value.view as WobbleView
           if (!isWobbleView(view, this.sessionId)) throw new Error("Invalid platform view")
+          if (!welcomed || generation !== this.generation) return true
           this.callbacks.view(view)
           if (view.ended) {
             this.close()

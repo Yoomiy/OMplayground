@@ -59,6 +59,9 @@ export function createSession(
 export const sessionForRoom = (room: RoomState): RoomSession =>
   room.session ?? createSession(room.seed)
 
+export const isInitialLobby = (room: RoomState): boolean =>
+  room.phase === "lobby" && sessionForRoom(room).round === 0
+
 export function scoreRound(session: RoomSession, results: readonly RaceResult[]): RoomSession {
   if (session.mode !== "cup") return { ...session, complete: true }
   const standings = session.standings.map((row) => ({ ...row }))

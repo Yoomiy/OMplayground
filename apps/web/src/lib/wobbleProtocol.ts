@@ -43,6 +43,7 @@ export function wobbleError(code: string): string {
     PROFILE_DISABLED: 'החשבון אינו פעיל.',
     GENDER_MISMATCH: 'אי אפשר להצטרף לחדר הזה.',
     ROOM_FULL: 'החדר מלא בשמונה שחקנים.',
+    PLAYER_IN_ANOTHER_GAME: 'יש לצאת מהמשחק הנוכחי לפני הכניסה למשחק אחר.',
     SERVICE_BUSY: 'שרת המשחק מלא כרגע. אפשר לנסות שוב בעוד רגע.',
     SESSION_CLOSED: 'זהו חדר פרטי. יש להיכנס דרך הזמנה.',
     CONTROL_FORBIDDEN: 'אין הרשאה לפעולה הזאת.',
