@@ -211,8 +211,10 @@ const qaHtml = `${repo}/apps/web/wobble-integration-qa.html`,
   qaTsx = `${repo}/apps/web/src/wobble-integration-qa.tsx`
 let htmlCreated = false,
   sourceCreated = false
-let vite: ReturnType<typeof spawn> | null = null
-let browser: Awaited<ReturnType<typeof chromium.launch>> | null = null
+const resources: {
+  vite?: ReturnType<typeof spawn>
+  browser?: Awaited<ReturnType<typeof chromium.launch>>
+} = {}
 const pause = (ms: number) => new Promise((done) => setTimeout(done, ms))
 async function until(predicate: () => unknown, message: string, timeout = 20_000) {
   const start = Date.now()
@@ -247,7 +249,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><BrowserRouter><
     { flag: "wx" },
   )
   sourceCreated = true
-  vite = spawn(
+  resources.vite = spawn(
     process.execPath,
     [
       `${repo}/node_modules/vite/bin/vite.js`,
@@ -282,7 +284,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><BrowserRouter><
     args: ["--no-sandbox", "--enable-unsafe-swiftshader", "--use-angle=swiftshader"],
   })
   const errors: string[] = []
-  browser = chromiumBrowser
+  resources.browser = chromiumBrowser
   const createContext = async () => {
     const context = await chromiumBrowser.newContext({
       viewport: { width: 1000, height: 720 },
@@ -944,6 +946,7 @@ try {
 } catch (error) {
   report.voiceRevocations = [...revokedVoice]
   report.room = service.rooms.get(sessionId)?.view(uid(1))
+  const { browser } = resources
   if (browser)
     report.pages = await Promise.all(
       browser
@@ -961,6 +964,7 @@ try {
   console.error(JSON.stringify(report, null, 2))
   throw error
 } finally {
+  const { browser, vite } = resources
   await browser?.close()
   if (vite) {
     vite.kill("SIGTERM")
