@@ -49,6 +49,7 @@ export function enforceAdmission(args: {
   invitationCode?: string | undefined
   challenged: boolean
   withinRecess: boolean
+  isSavedWaitingLobby?: ((session: PlatformSession) => boolean) | undefined
 }): Admission {
   const { profile, session } = args
   const staff = profile.role === "teacher" || profile.role === "admin"
@@ -66,7 +67,12 @@ export function enforceAdmission(args: {
   const invited = !!args.invitationCode && args.invitationCode === session.invitation_code
   if (!observer && !session.is_open && !represented && !invited && !args.challenged)
     throw new AdmissionError("SESSION_CLOSED")
-  if (!observer && session.status === "paused" && !represented)
+  if (
+    !observer &&
+    session.status === "paused" &&
+    !represented &&
+    !args.isSavedWaitingLobby?.(session)
+  )
     throw new AdmissionError("NOT_IN_ROSTER")
   return { profile, session, observer }
 }

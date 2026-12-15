@@ -14,7 +14,8 @@ import {
 import { COURSES } from "../shared/course-catalog"
 import { courseName } from "../shared/hebrew"
 import { platformCommandSchema } from "../shared/platform-protocol"
-import { AdmissionError, type PlatformProfile } from "./admission"
+import { isInitialLobby } from "../shared/session"
+import { AdmissionError, type PlatformProfile, type PlatformSession } from "./admission"
 import { type Checkpoint, RoomCheckpoints, SAVE_TTL_MS } from "./checkpoint"
 import type { PlatformGateway } from "./gateway"
 import { platformLog } from "./logging"
@@ -126,6 +127,15 @@ export function createPlatformService(options: PlatformServiceOptions) {
     rates.set(identity, rate)
   }
 
+  function isSavedWaitingLobby(session: PlatformSession): boolean {
+    if (session.game_state?.wobble !== true) return false
+    try {
+      return isInitialLobby(checkpoints.read(session.game_state.checkpoint, session.id).state)
+    } catch {
+      return false
+    }
+  }
+
   async function allocate(
     admission: Awaited<ReturnType<PlatformGateway["admit"]>>,
   ): Promise<PlaygroundWobbleRoom> {
@@ -156,7 +166,12 @@ export function createPlatformService(options: PlatformServiceOptions) {
       }
       const allocationId = randomUUID()
       const claimed = await options.gateway.update(session, {
-        ...(saved ? { status: "paused", last_activity: new Date(saved.savedAt).toISOString() } : {}),
+        ...(saved
+          ? {
+              status: isInitialLobby(saved.state) ? "waiting" : "paused",
+              last_activity: new Date(saved.savedAt).toISOString(),
+            }
+          : {}),
         connected_player_ids: [],
         connected_player_names: [],
         game_state: {
@@ -197,7 +212,7 @@ export function createPlatformService(options: PlatformServiceOptions) {
         if (failed.game_state?.allocationId === allocationId)
           await options.gateway.update(failed, {
             game_state: { ...failed.game_state, leaseUntil: 0 },
-            status: saved ? "paused" : "waiting",
+            status: saved && !isInitialLobby(saved.state) ? "paused" : "waiting",
           })
         throw error
       }
@@ -326,6 +341,7 @@ export function createPlatformService(options: PlatformServiceOptions) {
           input.sessionId,
           observer,
           input.invitationCode as string | undefined,
+          isSavedWaitingLobby,
         )
         admission.correlationId = correlationId
         const room = await allocate(admission)
@@ -539,8 +555,8 @@ export function createPlatformService(options: PlatformServiceOptions) {
             const room = rooms.get(sessionId)
             if (!room) throw new AdmissionError("ROOM_UNAVAILABLE", 503)
             const ticket = tickets.consume(command.ticket, sessionId, room.allocationId)
-            const profile = await options.gateway.profile(ticket.userId)
             if (ticket.correlationId) peer.correlationId = ticket.correlationId
+            const profile = await options.gateway.profile(ticket.userId)
             const admission = await options.gateway.admit(
               profile,
               sessionId,
@@ -549,18 +565,24 @@ export function createPlatformService(options: PlatformServiceOptions) {
             )
             admission.correlationId = ticket.correlationId
             await room.run(async () => {
-              room.assertAdmission(admission)
-              const identity = key(sessionId, profile.userId)
-              const previous = connections.get(identity)
-              if (previous) {
-                previous.closeReason = "REPLACEMENT_TAB"
-                previous.socket.close(4001, "replacement tab")
-              }
-              peer.profile = profile
-              peer.room = room
-              connections.set(identity, peer)
-              await room.attach(admission)
+              if (socket.readyState !== WebSocket.OPEN) return
               clearTimeout(timeout)
+              const identity = key(sessionId, profile.userId)
+              await room.attach(admission, () => {
+                const previous = connections.get(identity)
+                peer.profile = profile
+                peer.room = room
+                connections.set(identity, peer)
+                if (previous) {
+                  previous.closeReason = "REPLACEMENT_TAB"
+                  previous.socket.close(4001, "replacement tab")
+                }
+              })
+              // A client can close while the database write is in flight.
+              if (socket.readyState !== WebSocket.OPEN && connections.get(identity) === peer) {
+                connections.delete(identity)
+                await room.detached(profile.userId)
+              }
             })
             return
           }
@@ -608,6 +630,7 @@ export function createPlatformService(options: PlatformServiceOptions) {
             correlationId: peer.correlationId,
             userId: peer.profile?.userId,
             code,
+            ...(peer.profile ? {} : { action: "attach" }),
           })
           send(peer, { type: "error", code, message: code })
           if (
@@ -640,13 +663,17 @@ export function createPlatformService(options: PlatformServiceOptions) {
               ended: peer.room?.ended ?? false,
             },
           )
-        if (!peer.profile || connections.get(key(sessionId, peer.profile.userId)) !== peer) return
-        connections.delete(key(sessionId, peer.profile.userId))
+        if (!peer.profile) return
+        const identity = key(sessionId, peer.profile.userId)
+        if (connections.get(identity) !== peer) return
+        connections.delete(identity)
         if (draining) return
         const profile = peer.profile
         if (peer.room)
           void peer.room
-            .run(() => peer.room?.detached(profile.userId) ?? Promise.resolve())
+            .run(async () => {
+              if (!connections.has(identity)) await peer.room?.detached(profile.userId)
+            })
             .catch(() =>
               platformLog("error", "WOBBLE_LEAVE_SAVE_FAILED", {
                 sessionId,
