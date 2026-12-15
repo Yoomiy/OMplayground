@@ -1,3 +1,4 @@
+import { signInWithPasswordFallback } from "@/lib/password";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { LogIn, UserRoundCheck, X } from "lucide-react";
 import { PasswordInput } from "@/components/PasswordInput";
@@ -52,10 +53,9 @@ export function ClassroomSignInDialog({
     setSubmitting(true);
     setErrorMessage("");
     try {
-      const { data, error } = await supabase.auth.signInWithPassword({
-        email: usernameToSyntheticEmail(username),
-        password,
-      });
+      const { data, error } = await signInWithPasswordFallback(password, (candidate) =>
+        supabase.auth.signInWithPassword({ email: usernameToSyntheticEmail(username), password: candidate }),
+      );
       if (!error && data.session) {
         setPassword("");
         return;
@@ -136,6 +136,7 @@ export function ClassroomSignInDialog({
               name="username"
               autoComplete="username"
               autoCapitalize="none"
+              autoCorrect="off"
               spellCheck={false}
               dir="auto"
               required

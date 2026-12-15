@@ -1,3 +1,4 @@
+import { validateNewPassword } from "@/lib/password";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { supabase } from "@/lib/supabase";
@@ -106,12 +107,9 @@ export function ProfilePage() {
   async function changePassword() {
     setErr(null);
     setMsg(null);
-    if (password.length < 6) {
-      setErr("הסיסמה צריכה להכיל לפחות 6 תווים");
-      return;
-    }
-    if (password !== confirmPassword) {
-      setErr("אימות הסיסמה לא תואם");
+    const validationError = validateNewPassword(password, confirmPassword);
+    if (validationError) {
+      setErr(validationError);
       return;
     }
     setBusy("password");

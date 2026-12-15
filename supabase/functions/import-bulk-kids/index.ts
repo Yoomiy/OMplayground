@@ -94,6 +94,11 @@ Deno.serve(async (req) => {
       continue;
     }
 
+    if (password !== password.trim()) {
+      results.push({ username, ok: false, error: "password can't contain whitespace" });
+      continue;
+    }
+
     if (!gender) {
       results.push({ username, ok: false, error: "invalid gender: use boy/girl, male/female, m/f, בן/בת, or זכר/נקבה" });
       continue;

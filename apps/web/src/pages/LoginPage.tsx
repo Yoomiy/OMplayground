@@ -1,3 +1,4 @@
+import { signInWithPasswordFallback } from "@/lib/password";
 import { useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { supabase } from "@/lib/supabase";
@@ -21,10 +22,9 @@ export function LoginPage() {
     setError(null);
     setLoading(true);
     const email = usernameToSyntheticEmail(username);
-    const { data, error: signErr } = await supabase.auth.signInWithPassword({
-      email,
-      password,
-    });
+    const { data, error: signErr } = await signInWithPasswordFallback(password, (candidate) =>
+      supabase.auth.signInWithPassword({ email, password: candidate }),
+    );
     if (signErr) {
       setError(signErr.message);
       setLoading(false);
@@ -91,6 +91,9 @@ export function LoginPage() {
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               autoComplete="username"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               required
             />
           </label>

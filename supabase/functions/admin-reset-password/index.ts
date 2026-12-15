@@ -62,7 +62,7 @@ Deno.serve(async (req) => {
   }
   const userId = typeof body.userId === "string" ? body.userId.trim() : "";
   const password = typeof body.password === "string" ? body.password : "";
-  if (!userId || password.length < 6) return json({ error: "invalid_input" }, 400);
+  if (!userId || password.length < 6 || password !== password.trim()) return json({ error: "invalid_input" }, 400);
 
   const { data: target, error: targetError } = await supabase
     .from("kid_profiles")

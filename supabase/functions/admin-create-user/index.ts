@@ -92,6 +92,12 @@ serve(async (req) => {
 
     const email = `${profile.username}@playground.school.local`;
     const password = profile.password || Math.random().toString(36).slice(-10);
+    if (typeof password !== "string" || password !== password.trim()) {
+      return new Response(JSON.stringify({ error: "invalid_password" }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+        status: 400
+      });
+    }
 
     const { data: authData, error: authError } = await supabase.auth.admin.createUser({
       email,

@@ -1,3 +1,4 @@
+import { validateNewPassword, passwordSpacingError } from "@/lib/password";
 import { useInbox } from "@/hooks/useInbox";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
@@ -669,6 +670,11 @@ export function AdminPage() {
       return;
     }
 
+    if (newKidForm.password !== newKidForm.password.trim()) {
+      setErr(passwordSpacingError);
+      return;
+    }
+
     const profile: AdminNewProfile = {
       ...newKidForm,
       avatar_preset_id: newKidForm.avatar_preset_id || null
@@ -700,12 +706,9 @@ export function AdminPage() {
     if (!editingKid) return;
     setErr(null);
     setMsg(null);
-    if (resetPassword.length < 6) {
-      setErr("הסיסמה צריכה להכיל לפחות 6 תווים");
-      return;
-    }
-    if (resetPassword !== resetPasswordConfirmation) {
-      setErr("אימות הסיסמה לא תואם");
+    const validationError = validateNewPassword(resetPassword, resetPasswordConfirmation);
+    if (validationError) {
+      setErr(validationError);
       return;
     }
     setBusy(true);
