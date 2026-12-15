@@ -321,6 +321,7 @@ await user(3);
 await assert.rejects(()=>db.query('SELECT accept_game_challenge($1,$2)',[racingAccept.challenge_id,stillPlaying.session_id]),/CURRENT_GAME_STARTED/);
 assert.equal((await db.query('SELECT status FROM game_challenges WHERE id=$1',[racingAccept.challenge_id])).rows[0].status,'pending');
 await db.query('SELECT accept_game_challenge($1,$2,true)',[racingAccept.challenge_id,stillPlaying.session_id]);
+await presence(racingAccept.session_id,[3]);
 
 await db.exec('SET ROLE migration_owner');
 await db.exec("ALTER TABLE games ADD COLUMN game_url text DEFAULT 'chess'; CREATE TABLE voxel_session_controls(session_id uuid PRIMARY KEY,desired_state text NOT NULL); GRANT ALL ON voxel_session_controls TO service_role");
@@ -328,6 +329,11 @@ const projectionSource=await readFile(new URL('../supabase/migrations/2026102502
 await db.exec(projectionSource.match(/CREATE FUNCTION public\.voxel_session_policy\(p_session UUID\)[\s\S]*?END \$\$;/)[0]);
 await db.exec('REVOKE ALL ON FUNCTION voxel_session_policy(uuid) FROM PUBLIC,anon,authenticated; GRANT EXECUTE ON FUNCTION voxel_session_policy(uuid) TO service_role');
 await db.exec(await readFile(new URL('../supabase/migrations/20261108180000_challenge_destination_eligibility.sql',import.meta.url),'utf8'));
+// Migrate with live rooms, then run the remaining entry and consent checks on the new schema.
+const beforeClaims = (await db.query('SELECT * FROM player_game_claims ORDER BY user_id')).rows;
+assert.ok(beforeClaims.length);
+await db.exec(await readFile(new URL('../supabase/migrations/20261215184429_allow_concurrent_game_sessions.sql',import.meta.url),'utf8'));
+assert.deepEqual((await db.query('SELECT * FROM player_game_claims ORDER BY user_id')).rows,beforeClaims);
 await db.exec('DELETE FROM player_game_claims; SET ROLE authenticated');
 await user(1);const startedTarget=await send(3);await presence(startedTarget.session_id,[1],'playing');
 await user(3);const sourceLive=await send(2);await presence(sourceLive.session_id,[3],'playing');
@@ -372,4 +378,42 @@ await db.query('SELECT accept_game_challenge($1)',[playgroundTarget.challenge_id
 await user(1);
 await assert.rejects(()=>db.query('SELECT prepare_challenge_entry($1,$2,true)',[playgroundTarget.challenge_id,classroomTarget.session_id]),/CLASSROOM_SESSION/);
 console.log('PASS: classroom-owned source and destination are excluded from playground challenge switching');
+// A second tab can accept and re-enter without releasing the first tab's presence.
+await db.exec('SET ROLE migration_owner; DELETE FROM player_game_claims; SET ROLE authenticated');
+await presence(sourceLive.session_id,[3],'playing');
+await user(4);
+const parallel = await send(3);
+await user(3);
+const claimsForThree = async () => {
+  await db.exec('SET ROLE migration_owner');
+  try {
+    const {rows} = await db.query(
+      'SELECT session_id FROM player_game_claims WHERE user_id=$1 AND expires_at>now() ORDER BY session_id',
+      [id(3)],
+    );
+    return rows.map(row=>row.session_id);
+  } finally {
+    await db.exec('SET ROLE authenticated');
+  }
+};
+await db.query('SELECT accept_game_challenge($1)',[parallel.challenge_id]);
+await db.query('SELECT prepare_challenge_entry($1)',[parallel.challenge_id]);
+await presence(parallel.session_id,[3]);
+await presence(sourceLive.session_id,[3],'playing');
+await presence(parallel.session_id,[3]);
+assert.deepEqual(await claimsForThree(),[parallel.session_id,sourceLive.session_id].sort());
+const invitation=(await list()).find(row=>row.id===parallel.challenge_id);
+assert.ok(invitation.self_busy && invitation.self_in_session);
+await assert.rejects(()=>db.query('SELECT prepare_challenge_entry($1,$2)',[parallel.challenge_id,sourceLive.session_id]),/CURRENT_GAME_STARTED/);
+await db.query('SELECT prepare_challenge_entry($1,$2,true)',[parallel.challenge_id,sourceLive.session_id]);
+assert.deepEqual(await claimsForThree(),[parallel.session_id]);
+await presence(sourceLive.session_id,[3],'playing');
+await presence(parallel.session_id,[3,4],'playing');
+assert.ok((await db.query('SELECT fulfilled_at FROM game_challenges WHERE id=$1',[parallel.challenge_id])).rows[0].fulfilled_at);
+await presence(parallel.session_id,[],'paused');
+assert.deepEqual(await claimsForThree(),[sourceLive.session_id]);
+await presence(sourceLive.session_id,[],'completed');
+assert.deepEqual(await claimsForThree(),[]);
+await assert.rejects(()=>db.query('SELECT prepare_challenge_entry_internal($1,NULL,true)',[parallel.challenge_id]),/permission denied/);
+console.log('PASS: parallel rooms, independent renewals, targeted departure, consent and invitation fulfillment');
 await db.close();

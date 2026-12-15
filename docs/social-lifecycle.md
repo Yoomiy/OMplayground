@@ -4,7 +4,7 @@ Apply `20261105140000_challenge_lifecycle.sql` before releasing the updated web 
 
 Invitations are independent per sender, recipient, and game. Pending invitations last two minutes. Accepted invitations remain durable entry points until both participants actually enter together, even if acceptance succeeds but redirection fails. Their old expiry timestamp does not hide them. While the room is waiting, simultaneous live entry only hides the invitation temporarily. If either participant leaves before play starts, it becomes available again for both. Once play begins with both present, `fulfilled_at` removes it permanently. The accepted access record remains for private-room rejoining. Completed, expired, declined and withdrawn invitations never appear as history. Other accepted invitations remain available when choosing one.
 
-Game services renew admission through connected-membership writes. The main server refreshes every 30 seconds; claims expire after 90 seconds without renewal. The database enforces one claimed game per player. A paused or completed game releases its claim. This allows recovery after service crashes without trusting stale connected-player arrays forever.
+Game services renew admission through connected-membership writes. The main server refreshes every 30 seconds; claims expire after 90 seconds without renewal. Apply `20261215184429_allow_concurrent_game_sessions.sql` to keep one claim per player and session. A player can participate in multiple rooms across tabs or devices. Leaving, pausing or completing a game releases presence only in that room. This allows recovery after service crashes without trusting stale connected-player arrays forever.
 
 Invitation cleanup runs every minute through pg_cron when installed, with a game-server timer as a fallback. Listing also performs cleanup; responding validates the locked invitation and room directly. Monitor `CHALLENGE_CLEANUP_FAILED` and `ADMISSION_HEARTBEAT_FAILED`.
 
@@ -14,7 +14,7 @@ Inbox queries remain usable when realtime fails. A visible degraded inbox refres
 
 ## Database regression check
 
-The PostgreSQL check uses a minimal isolated schema and never connects to a deployed database. It tests migration syntax, multiple invitations, deduplication, ownership, expiry, conflicting admission, claim expiry, and claim release. It does not replace a migration rehearsal against the complete application schema.
+The PostgreSQL check uses a minimal isolated schema and never connects to a deployed database. It tests migration syntax, multiple invitations, deduplication, ownership, expiry, concurrent admission, claim expiry, and claim release. It does not replace a migration rehearsal against the complete application schema.
 
 Install `@electric-sql/pglite` in a temporary directory, then run:
 
@@ -116,4 +116,4 @@ Destination eligibility is checked under session locks before old admission is r
 
 Choosing one accepted waiting/paused invitation suppresses automatic entry into the other existing invitations on arrival. This prevents redirects cycling between paused rooms. Once the chosen game starts, its later pause/completion can make those invitations available again. Manual entry remains available throughout.
 
-Challenge-list requests have a ten-second deadline, preserve cached invitations on failure and offer explicit retry. Returning to a visible tab refreshes the list. A live claim in another tab/device remains a deliberate admission guard; errors explain the other-room connection instead of leaving a disabled or indefinitely checking control.
+Challenge-list requests have a ten-second deadline, preserve cached invitations on failure and offer explicit retry. Returning to a visible tab refreshes the list. A live claim in another tab or device informs busy indicators and suppresses the automatic redirect on new acceptance. Manual entry remains available. Confirming a switch leaves only the source room in the current tab.
