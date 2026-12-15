@@ -13,7 +13,23 @@ import type { WobbleView } from "../src/shared/platform-view"
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url))
 const game = fileURLToPath(new URL("../", import.meta.url))
+const lifecycleOnly = process.argv.includes("--lifecycle")
 const uid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`
+const schoolMorning = new Date("2026-12-15T08:23:00Z")
+const recessCutoff = Date.parse("2026-12-15T08:29:00Z")
+const nextRecess = Date.parse("2026-12-15T08:31:00Z")
+const browserRecess = [
+  { day_of_week: 2, start_time: "10:00", end_time: "10:30", is_active: true },
+  { day_of_week: 2, start_time: "10:31", end_time: "11:00", is_active: true },
+]
+const profile = (n: number) => ({
+  id: uid(n),
+  full_name: n === 1 ? "נועה Alex <QA>" : `חבר ${n}`,
+  role: n === 4 ? "teacher" : "kid",
+  gender: "boy",
+  grade: "ג",
+  is_active: true,
+})
 const sessionId = uid(100)
 const parentOrigin = "http://127.0.0.1:19108",
   endpoint = "http://127.0.0.1:19106",
@@ -78,6 +94,25 @@ const fixture = createServer((request, response) => {
       json(response, 200, chat)
       return
     }
+    if (lifecycleOnly && request.headers.apikey === "fixture-anon-key") {
+      if (table === "rpc/playground_access_snapshot") {
+        json(response, 200, {
+          profile: profile(1),
+          defaultWindows: browserRecess,
+          classSchedule: null,
+        })
+        return
+      }
+      if (table === "kid_profiles" || table === "admin_profiles") {
+        const n = Number(url.searchParams.get("id")?.slice(-12))
+        json(response, 200, table === "kid_profiles" ? [profile(n)] : [])
+        return
+      }
+    }
+    if (lifecycleOnly && url.pathname === "/api/telemetry") {
+      json(response, 200, {})
+      return
+    }
     if (
       table === "game_sessions" &&
       request.method === "GET" &&
@@ -98,16 +133,7 @@ const fixture = createServer((request, response) => {
     }
     if (table === "kid_profiles") {
       const n = Number(url.searchParams.get("id")?.slice(-12))
-      json(response, 200, [
-        {
-          id: uid(n),
-          full_name: n === 1 ? "נועה Alex <QA>" : `חבר ${n}`,
-          role: n === 4 ? "teacher" : "kid",
-          gender: "boy",
-          grade: "ג",
-          is_active: true,
-        },
-      ])
+      json(response, 200, [profile(n)])
       return
     }
     if (
@@ -195,7 +221,7 @@ async function until(predicate: () => unknown, message: string, timeout = 20_000
     await pause(40)
   }
 }
-try {
+async function runChecks() {
   await mkdir(`${game}/.run/app-integration`, { recursive: true })
   fixture.listen(19107, "127.0.0.1")
   await once(fixture, "listening")
@@ -211,9 +237,13 @@ try {
     qaTsx,
     `import {createRoot} from 'react-dom/client'; import {BrowserRouter} from 'react-router-dom'; import {StrictMode} from 'react';
 import {ThemeProvider} from './context/ThemeContext'; import {WobbleSessionContainer} from './game/WobbleSessionContainer'; import {supabase} from './lib/supabase'; import './index.css';
-const params=new URLSearchParams(location.search);Object.defineProperty(supabase.auth,'getSession',{value:async()=>({data:{session:{access_token:'fixture-token-'+(params.get('qaUser')||1)}},error:null})});
-Object.defineProperty(supabase,'channel',{value:()=>{const channel={on:()=>channel,subscribe:()=>channel};return channel;}});Object.defineProperty(supabase,'removeChannel',{value:async()=>{}});
-createRoot(document.getElementById('root')!).render(<StrictMode><BrowserRouter><ThemeProvider><WobbleSessionContainer sessionId="${sessionId}"/></ThemeProvider></BrowserRouter></StrictMode>);`,
+${lifecycleOnly ? "import {AuthProvider} from './hooks/useAuth'; import {PlaygroundUserProvider} from './hooks/usePlaygroundUser'; import {Protected} from './components/Protected';" : ""}
+const player = Number(new URLSearchParams(location.search).get('qaUser') || 1);
+Object.defineProperty(supabase.auth,'getSession',{value:async()=>({data:{session:{access_token:'fixture-token-'+player,user:{id:'${uid(0).slice(0, -12)}'+String(player).padStart(12,'0')}}},error:null})});
+Object.defineProperty(supabase,'channel',{value:()=>{const channel={on:()=>channel,subscribe:(status)=>{if(status) queueMicrotask(()=>status('SUBSCRIBED'));return channel;}};return channel;}});Object.defineProperty(supabase,'removeChannel',{value:async()=>{}});
+const game = <WobbleSessionContainer sessionId="${sessionId}"/>;
+${lifecycleOnly ? "Object.defineProperty(supabase.auth,'onAuthStateChange',{value:()=>({data:{subscription:{unsubscribe(){}}}})});" : ""}
+createRoot(document.getElementById('root')!).render(<StrictMode><BrowserRouter><ThemeProvider>${lifecycleOnly ? "<AuthProvider><PlaygroundUserProvider><Protected>{game}</Protected></PlaygroundUserProvider></AuthProvider>" : "{game}"}</ThemeProvider></BrowserRouter></StrictMode>);`,
     { flag: "wx" },
   )
   sourceCreated = true
@@ -235,6 +265,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><BrowserRouter><
         VITE_WOBBLE_SERVICE_URL: endpoint,
         VITE_SUPABASE_URL: dbOrigin,
         VITE_SUPABASE_PUBLISHABLE_KEY: "fixture-anon-key",
+        ...(lifecycleOnly ? { VITE_GAME_SERVER_URL: dbOrigin } : {}),
       },
       stdio: "ignore",
     },
@@ -246,35 +277,44 @@ createRoot(document.getElementById('root')!).render(<StrictMode><BrowserRouter><
         .catch(() => false),
     "parent app",
   )
-  browser = await chromium.launch({
+  const chromiumBrowser = await chromium.launch({
     ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}),
     args: ["--no-sandbox", "--enable-unsafe-swiftshader", "--use-angle=swiftshader"],
   })
   const errors: string[] = []
-  const context = await browser.newContext({
-    viewport: { width: 1000, height: 720 },
-    deviceScaleFactor: 0.5,
-  })
-  await context.addInitScript(() => {
-    const NativeWebSocket = window.WebSocket
-    const sockets: WebSocket[] = []
-    Object.defineProperty(window, "qaSockets", { value: sockets, configurable: true })
-    window.WebSocket = class extends NativeWebSocket {
-      constructor(url: string | URL, protocols?: string | string[]) {
-        super(url, protocols)
-        sockets.push(this)
+  browser = chromiumBrowser
+  const createContext = async () => {
+    const context = await chromiumBrowser.newContext({
+      viewport: { width: 1000, height: 720 },
+      deviceScaleFactor: 0.5,
+    })
+    await context.addInitScript(() => {
+      const NativeWebSocket = window.WebSocket
+      const sockets: WebSocket[] = []
+      Object.defineProperty(window, "qaSockets", { value: sockets, configurable: true })
+      window.WebSocket = class extends NativeWebSocket {
+        constructor(url: string | URL, protocols?: string | string[]) {
+          super(url, protocols)
+          sockets.push(this)
+        }
       }
-    }
-    const define = Object.defineProperty
-    Object.defineProperty = (target, key, descriptor) => {
-      if (target === globalThis && key === "wobbleScene" && descriptor.value?.renderer) {
-        descriptor.value.renderer.render = () => {}
+      const define = Object.defineProperty
+      Object.defineProperty = (target, key, descriptor) => {
+        if (target === globalThis && key === "wobbleScene" && descriptor.value?.renderer) {
+          descriptor.value.renderer.render = () => {}
+        }
+        return define(target, key, descriptor)
       }
-      return define(target, key, descriptor)
-    }
-  })
+    })
+    return context
+  }
+  const context = await createContext()
+  // Playwright shares its clock across every page in a context.
+  const guestContext = lifecycleOnly ? await createContext() : context
   const host = await context.newPage(),
-    guest = await context.newPage()
+    guest = await guestContext.newPage()
+  if (lifecycleOnly)
+    await Promise.all([host, guest].map((page) => page.clock.install({ time: schoolMorning })))
   let launches = 0
   context.on("request", (request) => {
     if (request.url() === `${endpoint}/api/wobble/launch`) launches++
@@ -301,6 +341,64 @@ createRoot(document.getElementById('root')!).render(<StrictMode><BrowserRouter><
     () => host.getByRole("button", { name: "התחלת מרוץ", exact: true }).isEnabled(),
     "both clients loaded",
   )
+  if (lifecycleOnly) {
+    await host.getByRole("button", { name: "התחלת מרוץ", exact: true }).click()
+    const room = service.rooms.get(sessionId)
+    assert.ok(room)
+    await until(() => room.engine.state.phase === "racing", "race starts before the cutoff")
+    const raceId = room.engine.race?.raceId
+    assert.ok(raceId)
+
+    // The browser runs the real access guard against the scheduled cutoff.
+    await Promise.all(
+      [host, guest].map(async (page) => {
+        const before = await page.evaluate(() => Date.now())
+        assert.ok(before < recessCutoff, "the race is live before the scheduled cutoff")
+        await page.clock.fastForward(recessCutoff + 1000 - before)
+        const after = await page.evaluate(() => Date.now())
+        assert.ok(after >= recessCutoff && after < nextRecess, "only the recess cutoff has passed")
+        await page.getByRole("heading", { name: "זמן לחזור לכיתה" }).waitFor()
+        assert.equal(await page.getByTitle("מרוץ Wobble Rush").count(), 0)
+      }),
+    )
+    await until(
+      () => room.emptySince !== null && room.paused && room.saved,
+      "cutoff saves the race",
+    )
+    assert.deepEqual(row.player_ids, [uid(1), uid(2)])
+    assert.deepEqual(row.connected_player_ids, [])
+    assert.equal(row.status, "paused")
+    const savedTick = room.engine.race?.tick
+    room.emptySince = Date.now() - 31_000
+    await until(() => !service.rooms.has(sessionId), "empty room hibernates")
+    assert.equal(row.game_state?.leaseUntil, 0)
+
+    const advanceToNextRecess = async (page: typeof host) => {
+      const now = await page.evaluate(() => Date.now())
+      assert.ok(now < nextRecess, "the browser is still outside recess")
+      await page.clock.fastForward(nextRecess + 6000 - now)
+      await page.getByRole("heading", { name: "המשחק מושהה", exact: true }).waitFor()
+    }
+    await advanceToNextRecess(host)
+    const resume = host.getByRole("button", { name: "המשך משחק", exact: true }).last()
+    assert.equal(await resume.isDisabled(), true)
+    await advanceToNextRecess(guest)
+    await until(() => resume.isEnabled(), "both racers return in the next recess")
+
+    const restored = service.rooms.get(sessionId)
+    assert.ok(restored)
+    assert.equal(restored.engine.race?.raceId, raceId)
+    assert.equal(restored.engine.race?.tick, savedTick)
+    await resume.click()
+    await until(
+      () => !restored.paused && (restored.engine.race?.tick ?? 0) > (savedTick ?? 0),
+      "same race advances after resuming",
+    )
+    assert.deepEqual(errors, [])
+    report.recessCutoffAndSavedRaceRecovery = "PASS"
+    console.log(JSON.stringify(report, null, 2))
+    return
+  }
   type PerformanceSnapshot = ReturnType<
     NonNullable<import("../src/client/debug-api").WobbleDebugApi["performance"]>
   >
@@ -839,6 +937,10 @@ createRoot(document.getElementById('root')!).render(<StrictMode><BrowserRouter><
     browserErrors: errors,
   })
   console.log(JSON.stringify(report, null, 2))
+}
+
+try {
+  await runChecks()
 } catch (error) {
   report.voiceRevocations = [...revokedVoice]
   report.room = service.rooms.get(sessionId)?.view(uid(1))

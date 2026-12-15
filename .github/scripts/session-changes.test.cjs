@@ -1,0 +1,29 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { selectChecks } = require('./session-changes.cjs');
+
+test('shared access, session policy, and migrations trigger the small service checks', () => {
+  for (const file of [
+    'apps/web/src/components/Protected.tsx',
+    'apps/web/src/hooks/usePlaygroundAccess.ts',
+    'apps/web/src/lib/pausedSessionActions.ts',
+    'apps/web/vite.config.ts',
+    'packages/game-logic/src/recessSchedule.ts',
+    'supabase/migrations/20261201162000_realtime_refresh_snapshots.sql',
+  ]) {
+    assert.deepEqual(selectChecks([file]), { voxel: false, platform: true, rocket: true, wobble: true }, file);
+  }
+});
+
+test('runtime-only changes select the affected service and unrelated work selects none', () => {
+  const none = { voxel: false, platform: false, rocket: false, wobble: false };
+  for (const [file, check] of [
+    ['apps/web/src/game/voxel/VoxelSessionContainer.tsx', 'voxel'],
+    ['apps/game-server/src/lifecycle.ts', 'platform'],
+    ['apps/web/src/hooks/useRocketSession.ts', 'rocket'],
+    ['games/wobble-rush/src/platform/room.ts', 'wobble'],
+  ]) {
+    assert.deepEqual(selectChecks([file]), { ...none, [check]: true }, file);
+  }
+  assert.deepEqual(selectChecks(['apps/web/src/game/SoloGameContainer.tsx', 'docs/README.md']), none);
+});

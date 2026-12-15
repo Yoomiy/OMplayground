@@ -23,7 +23,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: node .github/scripts/voxel-changes.cjs
+        run: node .github/scripts/session-changes.cjs
   runtime:
     needs: changes
     if: needs.changes.outputs.voxel == 'true'

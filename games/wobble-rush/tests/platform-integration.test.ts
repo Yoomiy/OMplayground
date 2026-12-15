@@ -754,6 +754,40 @@ afterEach(async () => {
     for (const cleanup of logCleanup.splice(0)) cleanup()
   }
 })
+
+// The production defect is still open. Promote this to a normal test when terminal rooms are evicted.
+test.failing("an externally completed paused race is evicted without rewriting its checkpoint", async () => {
+  const { gateway, room } = await fixture()
+  await room.control(PROFILE(HOST), { action: "start" })
+  room.step(Date.now() + 3100)
+  await room.detached(GUEST)
+  await room.detached(HOST)
+  room.emptySince = Date.now() - 31_000
+  const checkpoint = structuredClone(gateway.row.game_state?.checkpoint)
+  gateway.row.status = "completed"
+  gateway.row.player_ids = [HOST]
+  gateway.row.player_names = [PROFILE(HOST).name]
+
+  captureLogs()
+  const service = createPlatformService({
+    gateway,
+    secret: SECRET,
+    origins: ["http://app.test"],
+    clientDir: "dist/client",
+    release: "integration-test",
+  })
+  services.push(service)
+  service.rooms.set(SESSION, room)
+  try {
+    await Bun.sleep(250)
+    expect(gateway.row.game_state?.checkpoint).toEqual(checkpoint)
+    expect(gateway.row.player_ids).toEqual([HOST])
+    expect(service.rooms.has(SESSION)).toBe(false)
+  } finally {
+    service.rooms.delete(SESSION)
+  }
+})
+
 for (const role of ["teacher", "admin"] as const) {
   test(`${role} observers can request voice after joining while chat stays read-only`, async () => {
     const gateway = new FakeGateway()

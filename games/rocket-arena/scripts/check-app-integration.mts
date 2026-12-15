@@ -207,7 +207,73 @@ let vite: ReturnType<typeof spawn> | undefined;
 let qaFilesCreated = false;
 const qaHtml = `${repo}/apps/web/rocket-integration-qa.html`;
 const qaTsx = `${repo}/apps/web/src/rocket-integration-qa.tsx`;
-try {
+async function checkRecessLifecycle() {
+  const recessSession = newSession(9);
+  const recessHost = await join(recessSession, 1);
+  const recessFriend = await join(recessSession, 2);
+  recessHost.send('platform-control', { action: 'bots', count: 2 });
+  await until(() => views.get(recessHost)!.players.filter(player => player.kind === 'bot').length === 2, 'recess bots');
+  await pause(350);
+  recessHost.send('platform-control', { action: 'start' });
+  await until(() => frames.get(recessHost)?.phase === 'playing', 'start per-class recess check');
+  const recessRoom = colyseus.matchMaker.getRoomById(recessHost.id) as unknown as {
+    sweep(): Promise<void>;
+    core: { matchFlowState: { blueScore: number; orangeScore: number; regulationStepsRemaining: number;
+      regulationActivePlayStepsCompleted: number; regulationCutoffResolved: boolean };
+      commitMatchFlowState(flow: unknown): void };
+  };
+  recessDenied.add(2);
+  await recessRoom.sweep();
+  await until(() => errors.get(recessFriend)!.includes('RECESS_DENIED'), 'evict only the child whose recess ended');
+  assert.equal(views.get(recessHost)!.paused, false);
+  assert.equal(sessions.get(recessSession)!.status, 'playing');
+  recessDenied.clear();
+  await join(recessSession, 2);
+  // Distinct nonzero progress catches an accidental reset on save/recovery.
+  const recessFlow = recessRoom.core.matchFlowState;
+  recessRoom.core.commitMatchFlowState(Object.freeze({ ...recessFlow, blueScore: 2, orangeScore: 1, regulationStepsRemaining: 4321,
+    regulationActivePlayStepsCompleted: recessFlow.regulationActivePlayStepsCompleted + recessFlow.regulationStepsRemaining - 4321 }));
+  recessDenied.add(1); recessDenied.add(2);
+  // Let the production 15-second eligibility timer enforce simultaneous expiry.
+  await until(() => !colyseus.matchMaker.getRoomById(recessHost.id), 'scheduled recess enforcement saves empty room', 20_000);
+  assert.equal(sessions.get(recessSession)!.status, 'paused');
+  assert.deepEqual(new Set(sessions.get(recessSession)!.player_ids), new Set([uid(1), uid(2)]));
+  assert.deepEqual(sessions.get(recessSession)!.connected_player_ids, []);
+  const recessState = sessions.get(recessSession)!.game_state!;
+  const recessSave = new RoomCheckpoints(serviceOptions.ticketSecret).read(recessState.checkpoint, recessSession);
+  assert.ok(recessSave, 'Supabase round-trip retains a valid signed checkpoint');
+  assert.ok(recessSave.progress.blueScore >= 2);
+  assert.ok(recessSave.progress.orangeScore >= 1);
+  assert.ok(recessSave.progress.regulationStepsRemaining > 0 && recessSave.progress.regulationStepsRemaining <= 4321);
+  assert.ok(Math.abs(recessSave.expiresAt - Date.parse(sessions.get(recessSession)!.last_activity!) - PAUSED_RETENTION_MS) < 10);
+  assert.equal(recessState.botCount, 2);
+  assert.equal((await launch(recessSession, 1)).data.code, 'RECESS_DENIED');
+  assert.equal((await launch(recessSession, 2)).data.code, 'RECESS_DENIED');
+  assert.deepEqual(sessions.get(recessSession)!.game_state, recessState, 'denied re-entry preserves saved state');
+  recessDenied.clear();
+  const recessRestored = await join(recessSession, 1);
+  const recruitRestored = await join(recessSession, 2);
+  assert.ok(views.get(recruitRestored)!.actorId); // Restored pending recruit enters at this recovery kickoff.
+  assert.equal(views.get(recruitRestored)!.pending, false);
+  assert.equal(views.get(recessRestored)!.paused, true);
+  assert.deepEqual(views.get(recessRestored)!.score, { blue: recessSave.progress.blueScore, orange: recessSave.progress.orangeScore });
+  assert.equal(views.get(recessRestored)!.players.filter(player => player.kind === 'bot').length, 2);
+  const recoveredRecessRoom = colyseus.matchMaker.getRoomById(recessRestored.id) as unknown as typeof recessRoom;
+  assert.deepEqual({ blueScore: recoveredRecessRoom.core.matchFlowState.blueScore,
+    orangeScore: recoveredRecessRoom.core.matchFlowState.orangeScore,
+    regulationStepsRemaining: recoveredRecessRoom.core.matchFlowState.regulationStepsRemaining,
+    regulationCutoffResolved: recoveredRecessRoom.core.matchFlowState.regulationCutoffResolved }, recessSave.progress);
+  recessRestored.send('platform-control', { action: 'resume' });
+  await until(() => frames.get(recessRestored)?.phase === 'playing', 'resume saved recess game');
+  await pause(350);
+  recessRestored.send('platform-control', { action: 'end' });
+  await until(() => sessions.get(recessSession)!.status === 'completed', 'stop restored recess game');
+  await pause(300); await disposeCompletedRooms();
+  report.perClassRecessAndRetainedRoster = 'PASS';
+  return recessSave;
+}
+
+async function runChecks() {
   await mkdir(`${root}/.run`, { recursive: true });
   fixture.listen(19007, '127.0.0.1'); await once(fixture, 'listening');
   await gameServer.listen(19006, '127.0.0.1');
@@ -215,6 +281,12 @@ try {
   const config = await (await fetch(`${endpoint}/api/rocket/config`)).json() as { release: string; capabilities: string[] };
   assert.equal(config.release, 'fixture-release');
   assert.deepEqual(config.capabilities, ['lobby-controls', 'session-chat', 'voice', 'retained-matches', 'queued-roster', 'rematch', 'save-outcomes', 'platform-only']);
+  if (process.argv.includes('--lifecycle')) {
+    await checkRecessLifecycle();
+    report.status = 'PASS';
+    console.log(JSON.stringify(report, null, 2));
+    return;
+  }
   // Exercise concurrent rooms beyond the former default cap, using real engines.
   const concurrentRooms = await Promise.all([13, 14, 15].map(async user => {
     const id = newSession(40 + user);
@@ -669,68 +741,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><BrowserRouter><
       sessions.get(browserSession)!.game_state!.leaseUntil = 0; // Simulate lease expiry before manual retry.
     });
   }
-  const recessSession = newSession(9);
-  const recessHost = await join(recessSession, 1);
-  const recessFriend = await join(recessSession, 2);
-  recessHost.send('platform-control', { action: 'bots', count: 2 });
-  await until(() => views.get(recessHost)!.players.filter(player => player.kind === 'bot').length === 2, 'recess bots');
-  await pause(350);
-  recessHost.send('platform-control', { action: 'start' });
-  await until(() => frames.get(recessHost)?.phase === 'playing', 'start per-class recess check');
-  const recessRoom = colyseus.matchMaker.getRoomById(recessHost.id) as unknown as {
-    sweep(): Promise<void>;
-    core: { matchFlowState: { blueScore: number; orangeScore: number; regulationStepsRemaining: number;
-      regulationActivePlayStepsCompleted: number; regulationCutoffResolved: boolean };
-      commitMatchFlowState(flow: unknown): void };
-  };
-  recessDenied.add(2);
-  await recessRoom.sweep();
-  await until(() => errors.get(recessFriend)!.includes('RECESS_DENIED'), 'evict only the child whose recess ended');
-  assert.equal(views.get(recessHost)!.paused, false);
-  assert.equal(sessions.get(recessSession)!.status, 'playing');
-  recessDenied.clear();
-  const recessReturned = await join(recessSession, 2);
-  // Distinct nonzero progress catches an accidental reset on save/recovery.
-  const recessFlow = recessRoom.core.matchFlowState;
-  recessRoom.core.commitMatchFlowState(Object.freeze({ ...recessFlow, blueScore: 2, orangeScore: 1, regulationStepsRemaining: 4321,
-    regulationActivePlayStepsCompleted: recessFlow.regulationActivePlayStepsCompleted + recessFlow.regulationStepsRemaining - 4321 }));
-  recessDenied.add(1); recessDenied.add(2);
-  // Let the production 15-second eligibility timer enforce simultaneous expiry.
-  await until(() => !colyseus.matchMaker.getRoomById(recessHost.id), 'scheduled recess enforcement saves empty room', 20_000);
-  assert.equal(sessions.get(recessSession)!.status, 'paused');
-  assert.deepEqual(new Set(sessions.get(recessSession)!.player_ids), new Set([uid(1), uid(2)]));
-  assert.deepEqual(sessions.get(recessSession)!.connected_player_ids, []);
-  const recessState = sessions.get(recessSession)!.game_state!;
-  const recessSave = new RoomCheckpoints(serviceOptions.ticketSecret).read(recessState.checkpoint, recessSession);
-  assert.ok(recessSave, 'Supabase round-trip retains a valid signed checkpoint');
-  assert.ok(recessSave.progress.blueScore >= 2);
-  assert.ok(recessSave.progress.orangeScore >= 1);
-  assert.ok(recessSave.progress.regulationStepsRemaining > 0 && recessSave.progress.regulationStepsRemaining <= 4321);
-  assert.ok(Math.abs(recessSave.expiresAt - Date.parse(sessions.get(recessSession)!.last_activity!) - PAUSED_RETENTION_MS) < 10);
-  assert.equal(recessState.botCount, 2);
-  assert.equal((await launch(recessSession, 1)).data.code, 'RECESS_DENIED');
-  assert.equal((await launch(recessSession, 2)).data.code, 'RECESS_DENIED');
-  assert.deepEqual(sessions.get(recessSession)!.game_state, recessState, 'denied re-entry preserves saved state');
-  recessDenied.clear();
-  const recessRestored = await join(recessSession, 1);
-  const recruitRestored = await join(recessSession, 2);
-  assert.ok(views.get(recruitRestored)!.actorId); // Restored pending recruit enters at this recovery kickoff.
-  assert.equal(views.get(recruitRestored)!.pending, false);
-  assert.equal(views.get(recessRestored)!.paused, true);
-  assert.deepEqual(views.get(recessRestored)!.score, { blue: recessSave.progress.blueScore, orange: recessSave.progress.orangeScore });
-  assert.equal(views.get(recessRestored)!.players.filter(player => player.kind === 'bot').length, 2);
-  const recoveredRecessRoom = colyseus.matchMaker.getRoomById(recessRestored.id) as unknown as typeof recessRoom;
-  assert.deepEqual({ blueScore: recoveredRecessRoom.core.matchFlowState.blueScore,
-    orangeScore: recoveredRecessRoom.core.matchFlowState.orangeScore,
-    regulationStepsRemaining: recoveredRecessRoom.core.matchFlowState.regulationStepsRemaining,
-    regulationCutoffResolved: recoveredRecessRoom.core.matchFlowState.regulationCutoffResolved }, recessSave.progress);
-  recessRestored.send('platform-control', { action: 'resume' });
-  await until(() => frames.get(recessRestored)?.phase === 'playing', 'resume saved recess game');
-  await pause(350);
-  recessRestored.send('platform-control', { action: 'end' });
-  await until(() => sessions.get(recessSession)!.status === 'completed', 'stop restored recess game');
-  await pause(300); await disposeCompletedRooms();
-  report.perClassRecessAndRetainedRoster = 'PASS';
+  const recessSave = await checkRecessLifecycle();
   const departureSession = newSession(30, false);
   const departureHost = await join(departureSession, 10, { invitationCode: 'fixture-private-code' });
   const departureFriend = await join(departureSession, 11, { invitationCode: 'fixture-private-code' });
@@ -911,6 +922,10 @@ createRoot(document.getElementById('root')!).render(<StrictMode><BrowserRouter><
   report.status = 'PASS';
   await writeFile(`${root}/.run/${process.argv.includes('--browser') ? 'app-browser-report' : 'app-integration-report'}.json`, JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report, null, 2));
+}
+
+try {
+  await runChecks();
 } finally {
   for (const room of rooms) {
     if (room.connection.isOpen) { try { await Promise.race([room.leave(), pause(2000)]); } catch {} }

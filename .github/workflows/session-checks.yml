@@ -1,0 +1,107 @@
+name: Session checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      platform: ${{ steps.filter.outputs.platform }}
+      rocket: ${{ steps.filter.outputs.rocket }}
+      wobble: ${{ steps.filter.outputs.wobble }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: node --test .github/scripts/session-changes.test.cjs
+      - id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: node .github/scripts/session-changes.cjs
+  platform:
+    needs: changes
+    if: needs.changes.outputs.platform == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.21.0
+          cache: npm
+      - run: >-
+          npm ci --ignore-scripts --include-workspace-root=true
+          --workspace @playground/game-logic --workspace @playground/observability
+          --workspace @playground/game-server --workspace @playground/voxel-server
+          --workspace @playground/web
+      - run: npm test --workspace @playground/game-logic -- --runInBand recessSchedule
+      - run: npm test --workspace @playground/game-server -- --runInBand recessEnd lifecycle leaveRoom
+      - run: npm test --workspace @playground/web -- src/lib/recessAccess.test.ts src/lib/realtimeRefresh.test.ts
+        env:
+          VITE_SUPABASE_URL: https://school.invalid
+          VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_fixture
+      - run: npm run build:shared --workspace @playground/voxel-server
+      - run: node --import=tsx --test apps/voxel-server/tests/school-access.test.ts apps/voxel-server/tests/school-control.test.ts
+      - run: node --import=tsx --test apps/voxel-server/tests/postgres/game-save-retention.test.ts
+        env:
+          VOXEL_TEST_POSTGRES: '1'
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGUSER: postgres
+          PGPASSWORD: postgres
+  rocket:
+    needs: changes
+    if: needs.changes.outputs.rocket == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: games/rocket-arena
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.21.0
+          cache: npm
+          cache-dependency-path: games/rocket-arena/package-lock.json
+      - run: npm ci
+      - run: npm run build
+        env:
+          ROCKET_TEST_HOOKS: '1'
+      - run: npm run test:app -- --lifecycle
+  wobble:
+    needs: changes
+    if: needs.changes.outputs.wobble == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.21.0
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            games/wobble-rush/package-lock.json
+      - run: npm ci --prefix games/wobble-rush
+      - run: npm --prefix games/wobble-rush test -- tests/platform-integration.test.ts tests/platform-logging.test.ts
+      - run: npm ci --ignore-scripts --include-workspace-root=true --workspace @playground/web --workspace @playground/game-logic
+      - run: npm run build --workspace @playground/game-logic
+      - run: npm --prefix games/wobble-rush exec -- playwright install --with-deps chromium
+      - run: npm run build --prefix games/wobble-rush
+      - run: npm run test:app --prefix games/wobble-rush -- --lifecycle

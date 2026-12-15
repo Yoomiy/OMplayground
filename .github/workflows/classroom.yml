@@ -2,7 +2,7 @@ name: Classroom service
 on:
   push:
   pull_request:
-    paths: ['apps/classroom-server/**', 'packages/observability/**', 'package.json', 'package-lock.json', '.github/workflows/classroom.yml']
+    paths: ['apps/classroom-server/**', 'apps/game-server/**', 'apps/web/src/pages/ClassroomPage.tsx', 'packages/observability/**', 'supabase/migrations/**', 'package.json', 'package-lock.json', '.github/workflows/classroom.yml']
   workflow_dispatch:
 permissions:
   contents: read
