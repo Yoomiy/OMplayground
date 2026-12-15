@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { getGameModule } from "@playground/game-logic";
 import {
   cleanupGameSaves,
+  createCompletionSweep,
   persistAdmissionHeartbeat,
   persistGameEnded,
   persistTerminalGame,
@@ -267,5 +268,68 @@ describe("cleanupGameSaves", () => {
     const error = new Error("cleanup unavailable");
     m.rpc.mockResolvedValue({ error });
     await expect(cleanupGameSaves(m.supabase)).rejects.toBe(error);
+  });
+});
+
+describe("durable completion sweep", () => {
+  it("skips only two five-second ticks after an empty sweep and wakes for local jobs", async () => {
+    const { supabase, rpc } = makeMockSupabase();
+    rpc.mockResolvedValue({ data: false, error: null });
+    const sweep = createCompletionSweep(supabase);
+    await sweep(false);
+    await sweep(false);
+    await sweep(false);
+    expect(rpc).toHaveBeenCalledTimes(1);
+    await sweep(false);
+    await sweep(true);
+    expect(rpc).toHaveBeenCalledTimes(3);
+    rpc.mockResolvedValue({ data: true, error: null });
+    await sweep(false);
+    await sweep(false);
+    expect(rpc).toHaveBeenCalledTimes(5);
+    expect(rpc).toHaveBeenLastCalledWith("sweep_game_completions");
+  });
+
+  it("prevents overlapping sweeps and retries on the next tick after errors", async () => {
+    const { supabase, rpc } = makeMockSupabase();
+    const sweep = createCompletionSweep(supabase);
+    rpc.mockResolvedValueOnce({ error: new Error("offline") });
+    const flight = sweep(false);
+    const second = sweep(true);
+    await expect(flight).rejects.toThrow("offline");
+    await second;
+    expect(rpc).toHaveBeenCalledTimes(1);
+    await sweep(false);
+    expect(rpc).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not add idle delay after a slow empty response", async () => {
+    const { supabase, rpc } = makeMockSupabase();
+    const sweep = createCompletionSweep(supabase);
+    const clock = jest.spyOn(Date, "now").mockReturnValue(1);
+    try {
+      rpc.mockResolvedValue({ data: false, error: null });
+      const flight = sweep(false);
+      clock.mockReturnValue(7001);
+      await flight;
+      await sweep(false);
+      expect(rpc).toHaveBeenCalledTimes(2);
+    } finally { clock.mockRestore(); }
+  });
+
+  it("uses the old worker until the new RPC is available", async () => {
+    const { supabase, rpc } = makeMockSupabase();
+    const sweep = createCompletionSweep(supabase);
+    const clock = jest.spyOn(Date, "now").mockReturnValue(1);
+    try {
+      rpc.mockResolvedValueOnce({ error: { code: "PGRST202" } });
+      await sweep(false);
+      await sweep(false);
+      clock.mockReturnValue(60_001);
+      await sweep(false);
+      expect(rpc.mock.calls.map(([name]) => name)).toEqual([
+        "sweep_game_completions", "flush_game_completions", "flush_game_completions", "sweep_game_completions",
+      ]);
+    } finally { clock.mockRestore(); }
   });
 });

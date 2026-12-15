@@ -50,7 +50,7 @@ test('cached schedules still enforce the actual Jerusalem recess boundary', asyn
   const gateway = new PlatformGateway('https://fixture.invalid', 'fixture-secret', (async input => {
     reads++;
     const rows = String(input).includes('/recess_schedules?')
-      ? [{ day_of_week: 1, start_time: '10:00', end_time: '10:01', is_active: true }] : [];
+      ? [{ day_of_week: 1, start_time: '10:00', end_time: '10:02', is_active: true }] : [];
     return new Response(JSON.stringify(rows), { status: 200 });
   }) as typeof fetch);
   const kid: PlatformProfile = { userId: 'kid', role: 'kid', gender: 'boy', grade: 'ג', name: 'חבר' };
@@ -59,7 +59,7 @@ test('cached schedules still enforce the actual Jerusalem recess boundary', asyn
   assert.equal(await gateway.withinRecess(kid), true);
   assert.equal(reads, 3, 'a cached schedule must not cache an access decision');
   t.mock.timers.setTime(new Date('2026-06-01T07:01:00Z').getTime());
-  assert.equal(await gateway.withinRecess(kid), false, 'the ending minute is excluded');
+  assert.equal(await gateway.withinRecess(kid), false, 'the final minute is reserved for the recess cutoff');
 });
 
 test('lifecycle writes use compare-and-swap rather than overwrite concurrent moderation', async () => {
@@ -131,4 +131,22 @@ test('rematch consent requires completed membership and fresh game, gender, rece
   await assert.rejects(gateway.admitRematch(kid, session.id, false), /GAME_UNAVAILABLE/);
   session.games.is_active = true; session.status = 'playing';
   await assert.rejects(gateway.admitRematch(kid, session.id, false), /SESSION_CHANGED/);
+});
+
+test('a lost race releasing an initial allocation cannot overwrite a new lease or connected roster', async () => {
+  const state = { phase: 'allocated', revision: 'v1', leaseUntil: 1000 };
+  const gateway = new PlatformGateway('https://fixture.invalid', 'fixture-secret', (async input => {
+    const query = new URL(String(input)).searchParams;
+    assert.equal(query.get('game_state->>revision'), 'eq.v1');
+    assert.equal(query.get('game_state'), 'eq.' + JSON.stringify(state));
+    assert.equal(query.get('connected_player_ids'), 'eq.{}');
+    assert.equal(query.get('connected_player_names'), 'eq.{}');
+    assert.equal(query.get('status'), 'eq.waiting');
+    assert.equal(query.get('player_ids'), 'eq.{kid}');
+    return new Response('[]');
+  }) as typeof fetch);
+  const session: PlatformSession = { id: 'test', status: 'waiting', host_id: 'kid', gender: 'boy',
+    invitation_code: null, player_ids: ['kid'], player_names: ['Kid'], is_open: true,
+    games: { game_url: 'rocket-arena', is_active: true }, game_state: state };
+  await assert.rejects(gateway.update(session, { game_state: null }), /SESSION_CHANGED/);
 });

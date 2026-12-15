@@ -154,6 +154,13 @@ export class PlatformGateway {
       player_ids: `eq.{${session.player_ids.join(',')}}` });
     if (typeof session.game_state?.revision === 'string') query.set('game_state->>revision', `eq.${session.game_state.revision}`);
     else query.set('game_state', session.game_state === null ? 'is.null' : `eq.${JSON.stringify(session.game_state)}`);
+    if (patch.game_state === null && session.game_state?.phase === 'allocated') {
+      // Check the whole small initial claim too, even if a concurrent writer
+      // updated the lease or roster without rotating the revision.
+      query.set('game_state', `eq.${JSON.stringify(session.game_state)}`);
+      query.set('connected_player_ids', 'eq.{}');
+      query.set('connected_player_names', 'eq.{}');
+    }
     if (patch.game_state && typeof patch.game_state === 'object') {
       patch = { ...patch, game_state: { ...patch.game_state, revision: randomUUID() } };
     }

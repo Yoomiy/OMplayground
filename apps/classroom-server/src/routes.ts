@@ -1,3 +1,4 @@
+import { createClosureRecovery } from "./closureRecovery";
 import express from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Logger } from "pino";
@@ -157,6 +158,8 @@ export function mountClassroomRoutes(
     }
   }
 
+  const closureRecovery = createClosureRecovery(runClassroomCloseJob);
+
   async function runClassroomCloseJob(roomCode?: string) {
     if (!supabaseAdmin) return;
     const { data, error } = await supabaseAdmin.rpc("claim_classroom_close_job",
@@ -205,6 +208,7 @@ export function mountClassroomRoutes(
 
     if (failures.length) {
       const attempts = job.attempts + 1;
+      closureRecovery.wake();
       const retryAt = new Date(Date.now() + Math.min(30_000, 5000 * 2 ** Math.min(attempts - 1, 3)));
       const { error: retryError } = await db.from("classroom_close_jobs").update({
         attempts, retry_at: retryAt.toISOString(), claimed_until: null, claim_id: null,
@@ -949,6 +953,7 @@ export function mountClassroomRoutes(
         throw updateError;
       }
 
+      closureRecovery.wake();
       const closure = await runClassroomCloseJob(normalizedRoomCode);
       let evictedParticipantCount = closure?.evicted ?? 0;
       let livekitDeleted = closure?.deleted ?? false;
@@ -2340,11 +2345,6 @@ export function mountClassroomRoutes(
   return {
     reconcile: reconcileActiveClassroomAttendance,
     cleanup: cleanupStaleClassrooms,
-    retryClosure: async () => {
-      for (let attempt = 0; attempt < 10; attempt++) {
-        const closure = await runClassroomCloseJob();
-        if (!closure?.claimed) break;
-      }
-    },
+    retryClosure: closureRecovery.sweep,
   };
 }

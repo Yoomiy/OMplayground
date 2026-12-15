@@ -209,7 +209,20 @@ const qaHtml = `${repo}/apps/web/rocket-integration-qa.html`;
 const qaTsx = `${repo}/apps/web/src/rocket-integration-qa.tsx`;
 async function checkRecessLifecycle() {
   const recessSession = newSession(9);
+  // A crash after claiming the initial lease must not strand the next launch.
+  await service.recoverExpiredAllocations();
+  const abandoned = sessions.get(recessSession)!;
+  Object.assign(abandoned, {
+    connected_player_ids: [], connected_player_names: [],
+    game_state: { rocket: true, version: 1, phase: 'allocated', allocationId: 'abandoned',
+      revision: 'initial', leaseUntil: Date.now() - 1 },
+  });
+  await service.recoverExpiredAllocations();
+  assert.equal(abandoned.game_state, null);
+  assert.equal(abandoned.status, 'waiting');
+  assert.deepEqual(abandoned.player_ids, [uid(1)]);
   const recessHost = await join(recessSession, 1);
+  report.abandonedAllocationRelaunch = 'PASS';
   const recessFriend = await join(recessSession, 2);
   recessHost.send('platform-control', { action: 'bots', count: 2 });
   await until(() => views.get(recessHost)!.players.filter(player => player.kind === 'bot').length === 2, 'recess bots');

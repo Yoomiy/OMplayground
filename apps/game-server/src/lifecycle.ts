@@ -95,9 +95,38 @@ export async function persistTerminalGame(args: TerminalCompletion): Promise<"ap
   return data;
 }
 
-export async function flushTerminalGames(supabase: SupabaseClient): Promise<void> {
-  const { error } = await supabase.rpc("flush_game_completions");
-  if (error && error.code !== "PGRST202") throw error;
+// Called on the existing five-second retry tick, independently of local writes.
+export function createCompletionSweep(supabase: SupabaseClient) {
+  let running = false;
+  let idleTicks = 0;
+  let retryNewRpcAt = 0;
+  return async (hasLocalJobs: boolean) => {
+    if (running) return;
+    if (!hasLocalJobs && idleTicks > 0) {
+      idleTicks--;
+      return;
+    }
+    running = true;
+    idleTicks = 0;
+    const started = Date.now();
+    try {
+      if (started >= retryNewRpcAt) {
+        const { data, error } = await supabase.rpc("sweep_game_completions");
+        if (!error) {
+          // A slow check has already consumed at least one tick.
+          if (data === false && !hasLocalJobs && Date.now() - started < 5000) idleTicks = 2;
+          return;
+        }
+        if (error.code !== "PGRST202") throw error;
+        // During a rolling deployment keep the old five-second sweep.
+        retryNewRpcAt = Date.now() + 60_000;
+      }
+      const { error } = await supabase.rpc("flush_game_completions");
+      if (error && error.code !== "PGRST202") throw error;
+    } finally {
+      running = false;
+    }
+  };
 }
 
 export interface PersistGameRematchArgs {

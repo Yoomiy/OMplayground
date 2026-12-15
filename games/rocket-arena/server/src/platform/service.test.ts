@@ -120,3 +120,39 @@ test('recovery starts immediately, repeats independently of launches, coalesces 
   await app.recoverExpiredAllocations();
   assert.equal(scans, 2);
 });
+
+test('release only unoccupied expired initial claims and keep private invitations retryable', async () => {
+  function initial(id: string): PlatformSession {
+    return { ...savedSession(id), status: 'waiting', connected_player_ids: [], connected_player_names: [],
+      game_state: { rocket: true, version: 1, phase: 'allocated', revision: 'first',
+        allocationId: 'dead-owner', leaseUntil: Date.now() - 1 } };
+  }
+  const empty = initial('empty');
+  const original = structuredClone(empty);
+  const occupied = initial('occupied'); occupied.connected_player_ids = ['kid'];
+  const live = initial('live'); live.game_state!.leaseUntil = Date.now() + 60000;
+  const invalid = initial('invalid'); invalid.game_state!.checkpoint = { signature: 'unknown' };
+  const paused = initial('paused'); paused.status = 'paused';
+  const later = initial('later'); later.game_state!.phase = 'waiting';
+  const changed = initial('changed');
+  const rows = [occupied, live, invalid, paused, later, changed, empty];
+  const writes: string[] = [];
+  const app = service({
+    async expiredAllocations(_now, after) { return after ? [] : rows.filter(row => row.game_state); },
+    async update(row, patch) {
+      writes.push(row.id);
+      if (row === changed) {
+        row.game_state!.leaseUntil = Date.now() + 60000;
+        throw new AdmissionError('SESSION_CHANGED', 409);
+      }
+      Object.assign(row, patch);
+    },
+  });
+  try {
+    await app.recoverExpiredAllocations();
+    await app.recoverExpiredAllocations();
+    assert.deepEqual(writes, ['changed', 'empty']);
+    assert.deepEqual(empty, { ...original, game_state: null });
+    assert.ok(Number(changed.game_state!.leaseUntil) > Date.now());
+  } finally { await app.drain(); }
+});

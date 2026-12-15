@@ -60,8 +60,19 @@ export function createPlatformService(options: ServiceOptions) {
           const state = session.game_state;
           if (state?.rocket !== true || typeof state.leaseUntil !== 'number' || state.leaseUntil <= 0 || state.leaseUntil > now) continue;
           const saved = checkpoints.read(state.checkpoint, session.id, now);
-          if (!saved) continue;
           try {
+            if (!saved) {
+              // Match the failed-initialization path. Only undo a fresh claim before
+              // its first save. Never discard an expired or unverifiable checkpoint.
+              if (session.status === 'waiting' && state.version === 1 && state.phase === 'allocated'
+                && typeof state.allocationId === 'string' && typeof state.revision === 'string'
+                && !('checkpoint' in state) && session.connected_player_ids?.length === 0
+                && session.connected_player_names?.length === 0) {
+                await options.gateway.update(session, { game_state: null });
+                platformLog('info', 'ROCKET_INITIAL_ALLOCATION_RELEASED', { sessionId: session.id, allocationId: state.allocationId });
+              }
+              continue;
+            }
             await options.gateway.update(session, { status: 'paused', connected_player_ids: [], connected_player_names: [],
               last_activity: new Date(saved.expiresAt - PAUSED_RETENTION_MS).toISOString(),
               game_state: { ...state, leaseUntil: 0, reason: 'allocation-expired' } });

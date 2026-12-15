@@ -92,33 +92,6 @@ SELECT md5('1')::UUID,
 FROM generate_series(1, 147)i;
 
 analyze;
-CREATE OR REPLACE FUNCTION public.perf_candidate() RETURNS jsonb
-LANGUAGE sql STABLE SECURITY INVOKER SET search_path = '' AS $$
-  SELECT jsonb_build_object(
-    'admin', EXISTS (SELECT 1 FROM public.admin_profiles WHERE id = (select auth.uid())),
-    'profile', CASE WHEN p.id IS NOT NULL THEN jsonb_build_object(
-      'role', p.role, 'is_active', p.is_active, 'grade', p.grade, 'gender', p.gender
-    ) END,
-    'defaultWindows', CASE WHEN p.is_active AND p.role = 'kid' THEN
-      coalesce((SELECT jsonb_agg(to_jsonb(w)) FROM (
-        SELECT day_of_week, start_time, end_time, is_active
-        FROM public.recess_schedules WHERE is_active
-      ) w), '[]'::jsonb) ELSE '[]'::jsonb END,
-    'classSchedule', CASE WHEN p.is_active AND p.role = 'kid' THEN (
-      SELECT jsonb_build_object('overrideEnabled', s.override_enabled, 'exceptions',
-        coalesce((SELECT jsonb_agg(to_jsonb(e)) FROM (
-          SELECT day_of_week, start_time, end_time, mode, is_active
-          FROM public.class_recess_schedule_exceptions
-          WHERE grade = p.grade AND gender = p.gender
-        ) e), '[]'::jsonb))
-      FROM public.class_recess_schedule_settings s
-      WHERE s.grade = p.grade AND s.gender = p.gender
-    ) END
-  )
-  FROM (SELECT (select auth.uid()) AS id) caller
-  LEFT JOIN public.kid_profiles p ON p.id = caller.id
-  WHERE caller.id IS NOT NULL;
-$$;
 set role authenticated;
 set request.jwt.claim.role='authenticated';
 create temporary table perf(u integer,phase int,kind text,j integer,ms numeric,answer jsonb);
@@ -141,10 +114,7 @@ BEGIN
       INSERT INTO perf VALUES(i,phase_id,'invites',j,extract(epoch FROM clock_timestamp()-t)*1000,v);
 
       t := clock_timestamp();
-      SELECT CASE
-                 WHEN phase_id = 0 THEN public.playground_access_snapshot()
-                 ELSE public.perf_candidate()
-             END INTO v;
+      SELECT public.playground_access_snapshot() INTO v;
       INSERT INTO perf VALUES(i,phase_id,'access',j,extract(epoch FROM clock_timestamp()-t)*1000,v);
 
       t := clock_timestamp();
@@ -262,26 +232,15 @@ END $$;
 SET ROLE authenticated;
 SELECT pg_temp.measure(0);
 RESET ROLE;
+\ir visibility.sql
 
--- Local experiment only. Each altered policy retains its existing predicate.
-DO $$
-DECLARE
-  r record;
-  changed integer := 0;
-BEGIN
-  FOR r IN SELECT * FROM pg_policies WHERE schemaname='public' AND policyname IN (
-    'class_recess_settings_select_own_or_admin','class_recess_exceptions_select_own_or_admin',
-    'game_sessions_select_participant_or_gender','game_sessions_select_teacher','chat_messages_select_staff'
-  ) LOOP
-    EXECUTE format('ALTER POLICY %I ON public.%I USING (%s)',r.policyname,r.tablename,
-                   replace(r.qual,'auth.uid()', '(select auth.uid())'));
-    changed := changed + 1;
-  END LOOP;
-  IF changed <> 5 THEN RAISE EXCEPTION 'Unexpected policy count'; END IF;
-END $$;
+-- Test the actual migration files on the same connection and data.
+\ir ../../supabase/migrations/20261215202403_optimize_access_snapshot_reads.sql
+\ir ../../supabase/migrations/20261215202404_optimize_room_and_chat_reads.sql
 SET ROLE authenticated;
 SELECT pg_temp.measure(1);
 RESET ROLE;
+\ir visibility.sql
 
 SELECT kind, count(*) FILTER (WHERE a.answer IS DISTINCT FROM b.answer) mismatches, count(*) checks
 FROM perf a JOIN perf b USING(u,j,kind)
@@ -296,4 +255,5 @@ BEGIN
     WHERE a.phase=0 AND b.phase=1 AND a.answer IS DISTINCT FROM b.answer
   ) THEN RAISE EXCEPTION 'Benchmark row count or output mismatch'; END IF;
 END $$;
+\ir completions.sql
 ROLLBACK;

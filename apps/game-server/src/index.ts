@@ -62,7 +62,7 @@ import {
   cleanupGameSaves,
   persistAdmissionHeartbeat,
   persistTerminalGame,
-  flushTerminalGames,
+  createCompletionSweep,
   persistGamePaused,
   persistGameRematch,
   persistGameResumed,
@@ -2683,15 +2683,13 @@ const recessTimer = setInterval(() => {
 recessTimer.unref?.();
 
 const GAME_SAVE_CLEANUP_TICK_MS = 60_000;
-let recoveringCompletions = false;
+const sweepCompletions = supabaseAdmin && createCompletionSweep(supabaseAdmin);
 const completionRetry = setInterval(() => {
-  if (supabaseAdmin && !recoveringCompletions) {
-    recoveringCompletions = true;
-    observeBackgroundTask(logger, flushTerminalGames(supabaseAdmin).finally(() => {
-      recoveringCompletions = false;
-    }), "DURABLE_COMPLETION_RETRY_FAILED");
+  const ids = pendingCompletions.ids();
+  if (sweepCompletions) {
+    observeBackgroundTask(logger, sweepCompletions(ids.length > 0), "DURABLE_COMPLETION_RETRY_FAILED");
   }
-  for (const id of pendingCompletions.ids()) observeBackgroundTask(logger, pendingCompletions.flush(id), "COMPLETION_RETRY_FAILED", { sessionId: id });
+  for (const id of ids) observeBackgroundTask(logger, pendingCompletions.flush(id), "COMPLETION_RETRY_FAILED", { sessionId: id });
 }, 5000);
 completionRetry.unref();
 // Renew admission leases even while a turn-based room has no moves.
