@@ -78,7 +78,11 @@ jobs:
         with:
           node-version: 24.21.0
           cache: npm
-          cache-dependency-path: games/rocket-arena/package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            games/rocket-arena/package-lock.json
+      - run: npm ci --ignore-scripts --workspace @playground/game-server
+        working-directory: .
       - run: npm ci
       - run: npm run build
         env:
@@ -98,9 +102,12 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             games/wobble-rush/package-lock.json
+      - run: >-
+          npm ci --ignore-scripts --include-workspace-root=true
+          --workspace @playground/web --workspace @playground/game-logic
+          --workspace @playground/observability --workspace @playground/game-server
       - run: npm ci --prefix games/wobble-rush
       - run: npm --prefix games/wobble-rush test -- tests/platform-integration.test.ts tests/platform-logging.test.ts
-      - run: npm ci --ignore-scripts --include-workspace-root=true --workspace @playground/web --workspace @playground/game-logic
       - run: npm run build --workspace @playground/game-logic
       - run: npm --prefix games/wobble-rush exec -- playwright install --with-deps chromium
       - run: npm run build --prefix games/wobble-rush
