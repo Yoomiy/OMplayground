@@ -1,3 +1,4 @@
+import { recordFeedback } from "@/utils/feedbackHistory";
 import { classroomDisconnectMessage, observeClassroomConnection } from "@/lib/classroomConnection";
 import { createRealtimeRefresh } from "@/lib/realtimeRefresh";
 import { useEffect, useState, useCallback, useMemo, useRef } from "react";
@@ -238,6 +239,12 @@ export function ClassroomPage() {
   const classroomEndedByHostRef = useRef(false);
   const [connState, setConnState] = useState<"disconnected" | "connecting" | "connected">("disconnected");
   const [rtcReconnecting, setRtcReconnecting] = useState(false);
+  const previousConnection = useRef("disconnected");
+  useEffect(() => {
+    const state = connState === "connected" && rtcReconnecting ? "reconnecting" : connState;
+    if (previousConnection.current !== state) recordFeedback(`class_${state}`);
+    previousConnection.current = state;
+  }, [connState, rtcReconnecting]);
   const [rejoiningWithAccount, setRejoiningWithAccount] = useState(false);
   const [roomAccountId, setRoomAccountId] = useState<string | null>(null);
   const [roomRole, setRoomRole] = useState<string | null>(null);

@@ -1,3 +1,4 @@
+import { recordFeedback } from "./feedbackHistory";
 import { chunkErrorContext } from "./appAsset";
 import { supabase } from "@/lib/supabase";
 import { getClassroomServerUrl } from "@/lib/classroomServerUrl";
@@ -77,6 +78,13 @@ export function reportTelemetry(
   },
   target: TelemetryTarget = "shell"
 ): void {
+  const area = entry.context?.appArea;
+  if (area === "react-boundary" || area === "global") {
+    const asset = entry.context?.failedAsset;
+    if (entry.message === "Failed to load application chunk") {
+      recordFeedback("asset_failed", { asset: typeof asset === "string" ? asset : undefined });
+    } else recordFeedback("app_error");
+  }
   const flushTarget = resolveFlushTarget(target);
   const normalized = {
     timestamp: new Date().toISOString(),
@@ -179,6 +187,8 @@ function flushWithBeacon(flushTarget: FlushTarget): void {
 export function installGlobalTelemetry(): void {
   if (typeof window === "undefined") return;
 
+  window.addEventListener("online", () => recordFeedback("online"));
+  window.addEventListener("offline", () => recordFeedback("offline"));
   window.addEventListener("error", (event) => {
     reportTelemetry({
       level: "error",

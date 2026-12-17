@@ -113,6 +113,11 @@ console.log   = (...args) => { _orig.log.apply(console, args); };
 console.warn  = (...args) => { _buffer("warn",  args); _orig.warn.apply(console,  args); };
 console.error = (...args) => { _buffer("error", args); _orig.error.apply(console, args); };
 
+export function clearBufferedLogs() {
+  _LOG_BUFFER.length = 0;
+  _recentLogs.clear();
+}
+
 export function getBufferedLogs() {
   // Return snapshot copy without the internal `addedAt` timestamp
   return _LOG_BUFFER.map(({ level, msg, time, count }) => ({ level, msg, time, count }));

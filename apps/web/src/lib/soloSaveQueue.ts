@@ -1,3 +1,4 @@
+import { feedbackRecorder } from "@/utils/feedbackHistory";
 import type { SoloGameSave, UpsertSoloGameSaveInput } from "./soloGameSaves";
 
 type Input = UpsertSoloGameSaveInput;
@@ -31,6 +32,8 @@ export function createSoloSaveQueue(options: {
   warning: (visible: boolean) => void;
 }) {
   const pending: Job[] = [];
+  const record = feedbackRecorder();
+  let saveFailed = false;
   let running = false;
   let closed = false;
   let token = "";
@@ -75,19 +78,27 @@ export function createSoloSaveQueue(options: {
       rejected = undefined;
       delay = 2000;
       pending.shift();
+      if (saveFailed && !pending.length) {
+        record("save_recovered");
+        saveFailed = false;
+      }
       options.saved(row);
       current.resolve();
       if (!pending.length) options.warning(false);
     } catch (error) {
       if (pending[0] !== current) return;
+      if (!saveFailed) record("save_failed");
+      saveFailed = true;
       options.warning(true);
       const { code, message, status } = (error ?? {}) as { code?: string; message?: string; status?: number };
       if (code === "PGRST303" && /jwt expired/i.test(message ?? "")) {
         rejected = sentToken;
         if (token === sentToken && !triedRefresh) {
           triedRefresh = true;
+          record("auth_recovery");
           const next = await options.recover(sentToken).catch(() => undefined);
           if (token === sentToken && next && !closed) token = next;
+          if (!closed) record(token !== sentToken ? "auth_refreshed" : "auth_waiting");
         }
         mergeSupersededWrite();
       } else if (input && status === 0) {

@@ -1,7 +1,8 @@
+import { recordPage } from "@/utils/feedbackHistory";
 import { useChallengeDeparture } from "@/hooks/useChallengeDeparture";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Protected } from "@/components/Protected";
-import { lazy, Suspense, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "@/hooks/useAuth";
 import { PresenceProvider } from "@/hooks/usePresence";
@@ -202,6 +203,9 @@ function RoutedPages() {
 export default function App() {
   const { user } = useAuth();
   const location = useLocation();
+  useEffect(() => {
+    recordPage(location.pathname);
+  }, [location.pathname, user?.id]);
   const inClassroom = gameActivityForPath(location.pathname).phase === "classroom";
   const departure = useChallengeDeparture();
   return (

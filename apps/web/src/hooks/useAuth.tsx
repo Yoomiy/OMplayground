@@ -1,3 +1,5 @@
+import { setFeedbackOwner } from "@/utils/feedbackHistory";
+import { clearBufferedLogs } from "@/utils/diagnostics";
 import {
   createContext,
   useContext,
@@ -26,11 +28,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let cancelled = false;
+    let authChanged = false;
+    const bindFeedback = (id?: string) => {
+      if (setFeedbackOwner(id ?? null)) clearBufferedLogs();
+    };
     void supabase.auth
       .getSession()
       .then(({ data, error }) => {
         if (error) throw error;
-        if (!cancelled) {
+        if (!cancelled && !authChanged) {
+          bindFeedback(data.session?.user.id);
           setSession(data.session ?? null);
           setUser(data.session?.user ?? null);
         }
@@ -42,6 +49,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!cancelled) setLoading(false);
       });
     const { data: sub } = supabase.auth.onAuthStateChange((_event, next) => {
+      if (cancelled) return;
+      authChanged = true;
+      bindFeedback(next?.user.id);
       setSession(next);
       setUser(next?.user ?? null);
     });

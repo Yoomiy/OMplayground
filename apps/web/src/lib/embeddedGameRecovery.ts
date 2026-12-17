@@ -1,3 +1,4 @@
+import { feedbackRecorder } from "@/utils/feedbackHistory";
 import { failedFrameAsset } from "./startupAssets";
 import { appEntryAsset } from "@/utils/appAsset";
 import { reportTelemetry } from "@/utils/telemetry";
@@ -40,9 +41,16 @@ export function createEmbeddedRecovery(options: {
   const milestones: Record<string, number> = {};
   let frameOrigin: string | undefined;
   let gameRelease: string | undefined;
+  const record = feedbackRecorder();
+  const identity = { game: options.game, attemptId: options.attemptId };
   const mark = (name: "config" | "mounted" | "loaded" | "bootstrap" | "ready" | "launch" | "response" | "live") => {
-    if (!failed && !settled && !options.signal.aborted)
-      milestones[name] ??= Date.now() - began;
+    if (failed || settled || options.signal.aborted || milestones[name] !== undefined) return;
+    milestones[name] = Date.now() - began;
+    record(`game_${name}`, {
+      ...identity,
+      origin: name === "mounted" ? (frameOrigin === options.origin ? "service" : "app") : undefined,
+      serviceRequestId: name === "config" || name === "response" ? responseId : undefined,
+    });
   };
   const emit = (
     level: "info" | "warn" | "error",
@@ -51,6 +59,11 @@ export function createEmbeddedRecovery(options: {
     status?: number,
   ) => {
     if (options.signal.aborted) return;
+    const asset = !settled && stage === "frame" && code ? failedFrameAsset(options.frame?.()) : undefined;
+    if (level === "error") record("game_failed", {
+      ...identity, stage, code, status: asset?.assetStatus ?? status, asset: asset?.failedAsset,
+      serviceRequestId: responseId,
+    });
     reportTelemetry(
       {
         level,
@@ -64,7 +77,7 @@ export function createEmbeddedRecovery(options: {
           stage,
           attemptId: options.attemptId,
           ...(options.fallbackOf ? { fallbackOf: options.fallbackOf } : {}),
-          ...(!settled && stage === "frame" && code ? failedFrameAsset(options.frame?.()) : {}),
+          ...asset,
           serviceOrigin: new URL(options.origin).origin,
           ...(appAsset ? { appAsset } : {}),
           ...(frameOrigin ? { frameOrigin } : {}),
@@ -113,14 +126,15 @@ export function createEmbeddedRecovery(options: {
       ...init,
       signal: AbortSignal.any([options.signal, AbortSignal.timeout(10_000)]),
     });
-    if (launch) mark("response");
     const id = response.headers.get("X-Correlation-ID");
     responseId = id && /^[A-Za-z0-9_-]{1,100}$/.test(id) ? id : undefined;
+    if (launch) mark("response");
     return response;
   };
   const exit = () => {
     if (settled || failed || exited || options.signal.aborted) return;
     exited = true;
+    record("game_exited", { ...identity, stage });
     emit("info", "Embedded game startup exited", "STARTUP_EXITED");
   };
   const hide = (event: PageTransitionEvent) => {
@@ -131,6 +145,7 @@ export function createEmbeddedRecovery(options: {
     stop();
     if (typeof window !== "undefined") window.removeEventListener("pagehide", hide, true);
   }, { once: true });
+  record("game_start", { ...identity, fallbackOf: options.fallbackOf });
   emit("info", "Embedded game startup started");
   return {
     mark,
@@ -154,6 +169,7 @@ export function createEmbeddedRecovery(options: {
     },
     request,
     joining() {
+      if (stage === "live") record("game_interrupted", identity);
       if (stage === "live") emit("warn", "Embedded game connection interrupted", "CONNECTION_LOST");
       watch("join");
     },
@@ -164,6 +180,7 @@ export function createEmbeddedRecovery(options: {
       mark("live");
       stage = "live";
       options.onStage(stage);
+      if (recovering) record("game_recovered", identity);
       if (!settled || recovering)
         emit(
           "info",

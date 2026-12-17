@@ -9,6 +9,12 @@ Start with the user's last visible action and the first missing outcome. For a s
 3. Match exact attempt, service request and session IDs first. Use account or guest identity plus time to narrow candidates. One account can have multiple tabs and one room can have multiple players.
 4. For each attempt record the source, event time, last confirmed stage, elapsed time and outcome. Separate observations from hypotheses. Count distinct players, launches and retries separately.
 
+## Start with an attached timeline
+
+Expand the technical timeline in the feedback viewer. Events are ordered oldest first. The time shown is relative to the browser snapshot at `capturedAt`, which can differ from database insertion time. For raw JSON, subtract `historyDurationMs` from each `elapsedMs` to obtain that offset. A device reporting online can still have a blocked or slow route.
+
+Match `attemptId` to game-server telemetry and `serviceRequestId` to dedicated service logs. Use `retryOf` and `fallbackOf` to follow recovery. A report can include several launches. Check the reported game and route before attributing an event to the complaint. See [retention and privacy limits](diagnostics-coverage.md#feedback-timeline).
+
 ## Where to look
 
 | Source | What to inspect |

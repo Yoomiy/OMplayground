@@ -1,3 +1,4 @@
+import { feedbackSession, feedbackSnapshot } from "@/utils/feedbackHistory";
 import React, { useRef, useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import {
@@ -25,6 +26,7 @@ function dataURLtoBlob(dataurl: string): Blob {
 }
 
 export function FeedbackModal({ onClose }: Props) {
+  const [sameSession] = useState(feedbackSession);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [message, setMessage] = useState("");
   const [category, setCategory] = useState("bug");
@@ -114,6 +116,7 @@ export function FeedbackModal({ onClose }: Props) {
     try {
       const { data: { user } } = await supabase.auth.getUser();
       const reporterId = user?.id || null;
+      if (!sameSession()) throw new Error("Account changed");
       // 1. Upload screenshot to Storage if available
       let screenshotUrl: string | null = null;
       if (screenshot) {
@@ -146,7 +149,8 @@ export function FeedbackModal({ onClose }: Props) {
       }
 
       // 3. Insert the report row
-      const { error } = await supabase.from("feedback_reports").insert({
+      if (!sameSession()) throw new Error("Account changed");
+      const report = {
         reporter_id: reporterId,
         user_message: message,
         category,
@@ -155,7 +159,15 @@ export function FeedbackModal({ onClose }: Props) {
         console_logs: includeLogs ? getBufferedLogs() : [],
         screenshot_url: screenshotUrl,
         canvas_screenshot_url: canvasScreenshotUrl,
-      });
+      };
+      const diagnostics = includeLogs ? feedbackSnapshot(reporterId) : undefined;
+      let { error } = await supabase.from("feedback_reports").insert(
+        diagnostics ? { ...report, diagnostics } : report
+      );
+      // Retry only a definite schema rejection, never an ambiguous network failure.
+      if (sameSession() && diagnostics && error?.code === "PGRST204" && error.message.includes("diagnostics")) {
+        ({ error } = await supabase.from("feedback_reports").insert(report));
+      }
 
       if (error) throw error;
 
@@ -240,7 +252,7 @@ export function FeedbackModal({ onClose }: Props) {
                 htmlFor="feedback-include-logs"
                 className="text-xs font-bold text-slate-600 dark:text-white/50 select-none cursor-pointer"
               >
-                צרף נתוני מערכת ויומן פעולות (מסייע בפתרון תקלות)
+                צרף יומן שגיאות וציר זמן טכני מעשר הדקות האחרונות בלשונית זו
               </label>
             </div>
 

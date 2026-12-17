@@ -1,3 +1,4 @@
+import { FeedbackTimeline } from "./FeedbackTimeline";
 import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { reportCaughtError } from "@/utils/telemetry";
@@ -97,7 +98,7 @@ export function AdminFeedbackSection() {
       try {
         let query = supabase
           .from("feedback_reports")
-          .select("*")
+          .select("id, reporter_id, user_message, category, browser_info, hardware_info, console_logs, screenshot_url, canvas_screenshot_url, status, created_at")
           .order("created_at", { ascending: false });
 
         if (filterStatus !== "all") {
@@ -394,6 +395,8 @@ export function AdminFeedbackSection() {
                 </div>
               </div>
             </div>
+
+            <FeedbackTimeline key={selectedReport.id} reportId={selectedReport.id} />
 
             {/* Console Log Interceptions */}
             <div>

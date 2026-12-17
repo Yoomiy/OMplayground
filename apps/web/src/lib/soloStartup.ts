@@ -1,3 +1,4 @@
+import { feedbackRecorder } from "@/utils/feedbackHistory";
 import { createCorrelationId } from "@/utils/correlation";
 import { chunkErrorContext, appEntryAsset } from "@/utils/appAsset";
 import { reportTelemetry } from "@/utils/telemetry";
@@ -17,7 +18,14 @@ export function createSoloStartup(game: string, mode: Mode, retryOf?: string) {
   let delayed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let frame: HTMLIFrameElement | undefined;
-  const mark = (key: string) => { startupMs[key] ??= elapsed(); };
+  const record = feedbackRecorder();
+  const identity = { game, attemptId };
+  let lookupStarted = false;
+  const mark = (key: "save" | "moduleStart" | "moduleRetry" | "module" | "mounted" | "loaded" | "bridge" | "engine") => {
+    if (finished || startupMs[key] !== undefined) return;
+    startupMs[key] = elapsed();
+    record(`solo_${key}`, { ...identity, retryOf: key === "moduleStart" ? retryOf : undefined });
+  };
 
   function emit(outcome: Outcome, code?: string, failedAsset?: string) {
     if (finished) return;
@@ -26,6 +34,8 @@ export function createSoloStartup(game: string, mode: Mode, retryOf?: string) {
       clearTimeout(timer);
     }
     try {
+      const failure = failedAsset ? { failedAsset, assetStatus: undefined } : failedFrameAsset(frame);
+      record(`solo_${outcome}`, { ...identity, stage, code, asset: failure?.failedAsset, status: failure?.assetStatus });
       reportTelemetry({
         level: outcome === "failed" ? "error" : outcome === "delayed" ? "warn" : "info",
         message: "Solo game startup " + outcome,
@@ -34,7 +44,7 @@ export function createSoloStartup(game: string, mode: Mode, retryOf?: string) {
           appArea: "solo-game", event: "SOLO_STARTUP_" + outcome.toUpperCase(),
           game, mode, stage, attemptId, retryOf, code, delayed, elapsedMs: elapsed(),
           startupMs: { ...startupMs }, appAsset: appEntryAsset(),
-          ...(failedAsset ? { failedAsset } : failedFrameAsset(frame)),
+          ...failure,
         },
       }, "game-server");
     } catch {
@@ -103,7 +113,11 @@ export function createSoloStartup(game: string, mode: Mode, retryOf?: string) {
 
   return {
     attemptId, game, mode, mounted,
-    lookup() { watch("save"); },
+    lookup() {
+      if (!lookupStarted) record("solo_lookup", { ...identity, retryOf });
+      lookupStarted = true;
+      watch("save");
+    },
     saved(choice: boolean) {
       mark("save");
       watch(choice ? "choice" : "module");
