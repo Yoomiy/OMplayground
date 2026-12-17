@@ -1,3 +1,4 @@
+import { appEntryAsset } from "@/utils/appAsset";
 import { reportTelemetry } from "@/utils/telemetry";
 
 export type EmbeddedStage = "service" | "frame" | "join" | "live" | "failed";
@@ -31,6 +32,13 @@ export function createEmbeddedRecovery(options: {
   let settled = false;
   let responseId: string | undefined;
   const began = Date.now();
+  const appAsset = appEntryAsset();
+  const milestones: Record<string, number> = {};
+  let gameRelease: string | undefined;
+  const mark = (name: "config" | "mounted" | "loaded" | "bootstrap" | "ready" | "launch" | "response" | "live") => {
+    if (!failed && !settled && !options.signal.aborted)
+      milestones[name] ??= Date.now() - began;
+  };
   const emit = (
     level: "info" | "warn" | "error",
     message: string,
@@ -50,7 +58,10 @@ export function createEmbeddedRecovery(options: {
           game: options.game,
           stage,
           attemptId: options.attemptId,
-          serviceOrigin: options.origin,
+          serviceOrigin: new URL(options.origin).origin,
+          ...(appAsset ? { appAsset } : {}),
+          ...(gameRelease ? { gameRelease } : {}),
+          ...(!settled && (code || stage === "live") ? { startupMs: { ...milestones } } : {}),
           elapsedMs: Date.now() - began,
           ...(code ? { code } : {}),
           ...(status ? { httpStatus: status } : {}),
@@ -88,10 +99,13 @@ export function createEmbeddedRecovery(options: {
     );
   };
   const request = async (path: string, init: RequestInit = {}) => {
+    const launch = path === `/api/${options.game}/launch`;
+    if (launch) mark("launch");
     const response = await fetch(`${options.origin}${path}`, {
       ...init,
       signal: AbortSignal.any([options.signal, AbortSignal.timeout(10_000)]),
     });
+    if (launch) mark("response");
     const id = response.headers.get("X-Correlation-ID");
     responseId = id && /^[A-Za-z0-9_-]{1,100}$/.test(id) ? id : undefined;
     return response;
@@ -99,6 +113,7 @@ export function createEmbeddedRecovery(options: {
   options.signal.addEventListener("abort", stop, { once: true });
   emit("info", "Embedded game startup started");
   return {
+    mark,
     async prepare(validate: (value: unknown) => boolean): Promise<unknown> {
       try {
         const response = await request(`/api/${options.game}/config`, { cache: "no-store" });
@@ -106,6 +121,9 @@ export function createEmbeddedRecovery(options: {
         const config: unknown = await response.json();
         if (!validate(config)) throw new EmbeddedGameError("SERVICE_OUTDATED");
         if (options.signal.aborted) return;
+        mark("config");
+        const release = (config as { release?: unknown } | null)?.release;
+        if (typeof release === "string" && /^[a-zA-Z0-9._-]{1,80}$/.test(release)) gameRelease = release;
         watch("frame", 25_000);
         return config;
       } catch (error) {
@@ -121,6 +139,7 @@ export function createEmbeddedRecovery(options: {
       if (options.signal.aborted || failed) return;
       const recovering = settled && stage === "join";
       stop();
+      mark("live");
       stage = "live";
       options.onStage(stage);
       if (!settled || recovering)

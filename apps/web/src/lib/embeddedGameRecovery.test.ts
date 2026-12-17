@@ -80,3 +80,41 @@ describe("parent-owned embedded game recovery", () => {
     expect(new Set(failures.map((entry) => entry.dedupeKey)).size).toBe(2);
   });
 });
+
+it("keeps iframe load separate from bootstrap and ready, without extending the deadline", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response('{"release":"invalid?ticket=secret"}')));
+  const { recovery, onFailure } = fixture();
+  await recovery.prepare(() => true);
+  recovery.mark("mounted");
+  vi.advanceTimersByTime(100);
+  recovery.mark("loaded");
+  vi.advanceTimersByTime(24900);
+  expect(onFailure).toHaveBeenCalledWith("FRAME_READY_TIMEOUT");
+  const context = vi.mocked(reportTelemetry).mock.calls.at(-1)?.[0].context;
+  expect(context?.startupMs).toEqual({ config: 0, mounted: 0, loaded: 100 });
+  expect(JSON.stringify(context)).not.toContain("secret");
+});
+
+it("emits a single timing summary on success with first observations only", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response('{"release":"app-abc"}'))
+    .mockResolvedValueOnce(new Response("{}")));
+  const { recovery } = fixture();
+  await recovery.prepare(() => true);
+  recovery.mark("mounted");
+  recovery.mark("bootstrap");
+  recovery.mark("ready");
+  recovery.joining();
+  vi.advanceTimersByTime(10);
+  recovery.mark("ready");
+  await recovery.request("/api/rocket/launch", { body: "private", method: "POST" });
+  vi.advanceTimersByTime(10);
+  recovery.live();
+  recovery.live();
+  expect(reportTelemetry).toHaveBeenCalledTimes(2);
+  const context = vi.mocked(reportTelemetry).mock.calls.at(-1)?.[0].context;
+  expect(context?.gameRelease).toBe("app-abc");
+  expect(context?.startupMs).toEqual({ config: 0, mounted: 0, bootstrap: 0, ready: 0, launch: 10, response: 10, live: 20 });
+  expect(JSON.stringify(context)).not.toContain("private");
+});

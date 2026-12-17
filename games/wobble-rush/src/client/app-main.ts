@@ -46,6 +46,7 @@ async function boot(): Promise<void> {
         origin,
       )
   }
+  post("bootstrap")
   const game = new Game(root, {
     createSession(callbacks) {
       link = new AppSessionLink(callbacks, sessionId, {

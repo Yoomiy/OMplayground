@@ -1,3 +1,4 @@
+import { useEmbeddedFrameDiagnostics } from "./useEmbeddedFrameDiagnostics";
 import {
   createEmbeddedRecovery,
   EmbeddedGameError,
@@ -59,6 +60,7 @@ export function useRocketSession(sessionId: string, backHref: string) {
     return url.href;
   }, [service.url, bridgeId, sessionId, mountedAttempt]);
 
+  const diagnostics = useEmbeddedFrameDiagnostics(frame, src);
   useEffect(() => {
     if (!service.url) return;
     let frameWindow: Window | null = null;
@@ -89,6 +91,7 @@ export function useRocketSession(sessionId: string, backHref: string) {
         abort.abort();
       },
     });
+    diagnostics.current = startup;
     const post = (message: Record<string, unknown>) => {
       // React StrictMode can clean up while the iframe is still about:blank.
       if (started)
@@ -188,7 +191,9 @@ export function useRocketSession(sessionId: string, backHref: string) {
         message.bridgeId !== bridgeId
       )
         return;
+      if (message.kind === "bootstrap") startup.mark("bootstrap");
       if (message.kind === "ready" && !started) {
+        startup.mark("ready");
         frameWindow = frame.current?.contentWindow ?? null;
         started = true;
         startup.joining();

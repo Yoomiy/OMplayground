@@ -21,6 +21,7 @@ export async function startEmbeddedClient(app: HTMLElement): Promise<void> {
   const post = (kind: string, extra: Record<string, unknown> = {}) => {
     if (!closed) window.parent.postMessage({ source: 'rocket-frame', version: 1, bridgeId, kind, ...extra }, parentOrigin);
   };
+  post('bootstrap');
   const events = new AbortController();
   const dispose = () => {
     closed = true; clearInterval(readyTimer); events.abort(); client?.dispose(); client = null;

@@ -1,3 +1,4 @@
+import { useEmbeddedFrameDiagnostics } from "./useEmbeddedFrameDiagnostics";
 import {
   createEmbeddedRecovery,
   EmbeddedGameError,
@@ -73,6 +74,7 @@ export function useWobbleSession(sessionId: string, backHref: string) {
     return url.href;
   }, [service.url, bridgeId, sessionId, mountedAttempt]);
 
+  const diagnostics = useEmbeddedFrameDiagnostics(frame, src);
   useEffect(() => {
     if (!service.url) return;
     let frameWindow: Window | null = null;
@@ -104,6 +106,7 @@ export function useWobbleSession(sessionId: string, backHref: string) {
         abort.abort();
       },
     });
+    diagnostics.current = startup;
     const finish = (code: string) => {
       terminal = true;
       reconnectBegan = 0;
@@ -234,7 +237,9 @@ export function useWobbleSession(sessionId: string, backHref: string) {
         message.sessionId !== sessionId
       )
         return;
+      if (message.kind === "bootstrap") startup.mark("bootstrap");
       if (message.kind === "ready" && !started) {
+        startup.mark("ready");
         frameWindow = frame.current?.contentWindow ?? null;
         startup.joining();
         started = true;
