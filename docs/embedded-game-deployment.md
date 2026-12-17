@@ -6,6 +6,7 @@ For each configured HTTPS game service, the build installs that game's locked de
 - Keep `VITE_ROCKET_SERVICE_URL` and `VITE_WOBBLE_SERVICE_URL` pointing at their existing Railway origins. Keep the exact app origin in each service's `APP_ORIGINS`.
 - When the configured service reports the bundled release, the frame loads from `/games/rocket/<release>/index.html` or `/games/wobble/<release>/index.html`. The release directory makes even Wobble's fixed asset filenames cacheable. Release IDs come from the game builds. Do not manually configure the frame release variables.
 - The frame gets its API and socket origin from a build-time meta tag. Like the existing legacy games, these frames run as trusted code on the app origin and can access app storage. Keep frame code and dependencies under the same review as the main app. Keep checking the sender window, origin and bridge ID.
+- If the app frame does not signal ready within 25 seconds, the parent retries once with a fresh bridge and config check on Railway. A failed backup shows the normal retry screen. Manual retry starts over. Join and connection failures never trigger a frame switch.
 - During version skew, the app selects the matching Railway frame before mounting. Ordinary local development and unbundled web builds use the same fallback. To force Railway frames for both games, set `VITE_RAILWAY_GAME_FRAMES=1` and rebuild the web deployment. This switch cannot update tabs already open.
 
 ## Verify a candidate

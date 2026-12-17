@@ -1,4 +1,4 @@
-import { gameFrameUrl } from "@/lib/gameFrame";
+import { gameFrameUrl, shouldTryServiceFrame } from "@/lib/gameFrame";
 import { useEmbeddedFrameDiagnostics } from "./useEmbeddedFrameDiagnostics";
 import {
   createEmbeddedRecovery,
@@ -48,7 +48,10 @@ export function useRocketSession(sessionId: string, backHref: string) {
       };
     }
   }, []);
-  const bridgeId = useMemo(() => crypto.randomUUID(), [sessionId, retry]);
+  const primaryId = useMemo(() => crypto.randomUUID(), [sessionId, retry]);
+  const [backup, setBackup] = useState<{ primaryId: string; id: string } | null>(null);
+  const forceServiceFrame = backup?.primaryId === primaryId;
+  const bridgeId = forceServiceFrame ? backup.id : primaryId;
   const src = useMemo(() => {
     if (mounted?.id !== bridgeId) return undefined;
     const url = new URL(mounted.url);
@@ -89,6 +92,11 @@ export function useRocketSession(sessionId: string, backHref: string) {
         terminal = true;
         clearTimeout(retryTimer);
         setMounted(null);
+        if (shouldTryServiceFrame(code, started, frameOrigin, window.location.origin, service.url!)) {
+          abort.abort();
+          setBackup({ primaryId, id: crypto.randomUUID() });
+          return;
+        }
         setError(rocketError(code));
         setStatus("");
         abort.abort();
@@ -283,7 +291,7 @@ export function useRocketSession(sessionId: string, backHref: string) {
     window.addEventListener("message", receive);
     void startup.prepare(isRocketServiceCompatible).then((settings) => {
       if (settings && !cancelled && !terminal) {
-        const url = gameFrameUrl("rocket", service.url!, window.location.origin, settings, import.meta.env.VITE_ROCKET_FRAME_RELEASE);
+        const url = gameFrameUrl("rocket", service.url!, window.location.origin, settings, forceServiceFrame ? undefined : import.meta.env.VITE_ROCKET_FRAME_RELEASE);
         frameOrigin = url.origin;
         startup.frameOrigin(frameOrigin);
         setMounted({ id: bridgeId, url });
@@ -297,7 +305,7 @@ export function useRocketSession(sessionId: string, backHref: string) {
       post({ kind: "dispose" });
       window.removeEventListener("message", receive);
     };
-  }, [sessionId, invitationCode, participation, service.url, bridgeId, navigate, backHref]);
+  }, [sessionId, invitationCode, participation, service.url, primaryId, forceServiceFrame, bridgeId, navigate, backHref]);
 
   const control = (action: string, fields: Record<string, unknown> = {}) => {
     if (mounted?.id === bridgeId)

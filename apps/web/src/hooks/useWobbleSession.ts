@@ -1,4 +1,4 @@
-import { gameFrameUrl } from "@/lib/gameFrame";
+import { gameFrameUrl, shouldTryServiceFrame } from "@/lib/gameFrame";
 import { useEmbeddedFrameDiagnostics } from "./useEmbeddedFrameDiagnostics";
 import {
   createEmbeddedRecovery,
@@ -64,7 +64,10 @@ export function useWobbleSession(sessionId: string, backHref: string) {
       };
     }
   }, []);
-  const bridgeId = useMemo(() => crypto.randomUUID(), [sessionId, retry]);
+  const primaryId = useMemo(() => crypto.randomUUID(), [sessionId, retry]);
+  const [backup, setBackup] = useState<{ primaryId: string; id: string } | null>(null);
+  const forceServiceFrame = backup?.primaryId === primaryId;
+  const bridgeId = forceServiceFrame ? backup.id : primaryId;
   const src = useMemo(() => {
     if (mounted?.id !== bridgeId) return undefined;
     const url = new URL(mounted.url);
@@ -104,6 +107,11 @@ export function useWobbleSession(sessionId: string, backHref: string) {
         terminal = true;
         clearTimeout(retryTimer);
         setMounted(null);
+        if (shouldTryServiceFrame(code, started, frameOrigin, window.location.origin, service.url!)) {
+          abort.abort();
+          setBackup({ primaryId, id: crypto.randomUUID() });
+          return;
+        }
         setError(wobbleError(code));
         setStatus("");
         abort.abort();
@@ -296,7 +304,7 @@ export function useWobbleSession(sessionId: string, backHref: string) {
     void startup.prepare(isWobbleConfig).then((settings) => {
       if (settings && !cancelled && !terminal) {
         if (isWobbleConfig(settings)) setConfig(settings);
-        const url = gameFrameUrl("wobble", service.url!, window.location.origin, settings, import.meta.env.VITE_WOBBLE_FRAME_RELEASE);
+        const url = gameFrameUrl("wobble", service.url!, window.location.origin, settings, forceServiceFrame ? undefined : import.meta.env.VITE_WOBBLE_FRAME_RELEASE);
         frameOrigin = url.origin;
         startup.frameOrigin(frameOrigin);
         setMounted({ id: bridgeId, url });
@@ -311,7 +319,7 @@ export function useWobbleSession(sessionId: string, backHref: string) {
       window.removeEventListener("message", receive);
       if (readyBridge.current === bridgeId) readyBridge.current = null;
     };
-  }, [sessionId, invitationCode, participation, service.url, bridgeId, navigate, backHref]);
+  }, [sessionId, invitationCode, participation, service.url, primaryId, forceServiceFrame, bridgeId, navigate, backHref]);
 
   const post = useCallback(
     (message: Record<string, unknown>) => {
