@@ -5,6 +5,7 @@ import rateLimit from "express-rate-limit";
 
 export interface ClientTelemetryEntry {
   timestamp?: string;
+  eventId?: string;
   level?: string;
   correlationId?: string;
   route?: string;
@@ -80,8 +81,12 @@ export function mountTelemetryRoutes(
   app: Express,
   options: TelemetryIngestOptions
 ): void {
+  // Retries after a lost acknowledgement can reach this worker more than once.
+  // A stable ID also supports deduplication across workers during analysis.
+  const recent = new Map<string, number>();
   const ingest = async (req: Request, res: Response) => {
-    let body: { logs?: ClientTelemetryEntry[] };
+    const receivedAt = Date.now();
+    let body: { logs?: ClientTelemetryEntry[]; delivery?: Record<string, unknown> };
     try {
       body = (typeof req.body === "string" ? JSON.parse(req.body) : req.body) as { logs?: ClientTelemetryEntry[] };
     } catch {
@@ -109,21 +114,48 @@ export function mountTelemetryRoutes(
       (req as Request & { correlationId?: string }).correlationId ??
       req.headers["x-correlation-id"];
 
+    const counters = body.delivery;
+    const count = (name: string) => {
+      const value = counters?.[name];
+      return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : 0;
+    };
+    const delivery = { failures: count("failures"), rateLimited: count("rateLimited"), dropped: count("dropped") };
+    let reported = false;
     for (const entry of logs) {
+      if (!entry || typeof entry !== "object") continue;
+      const eventId = typeof entry.eventId === "string" &&
+        /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(entry.eventId) ? entry.eventId : undefined;
+      if (eventId) {
+        const last = recent.get(eventId);
+        if (last !== undefined && receivedAt - last < 300_000) continue;
+        recent.delete(eventId);
+        if (recent.size >= 10_000) recent.delete(recent.keys().next().value!);
+        recent.set(eventId, receivedAt);
+      }
+      const clientTime = typeof entry.timestamp === "string" &&
+        /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(entry.timestamp) ? Date.parse(entry.timestamp) : NaN;
+      const timing = Number.isFinite(clientTime) && new Date(clientTime).toISOString() === entry.timestamp
+        ? { clientTimestamp: entry.timestamp, deliveryDelayMs: receivedAt - clientTime } : {};
+
       const level = entry.level === "warn" ? "warn" : entry.level === "error" ? "error" : "info";
       options.logger[level]({
         source: "client",
+        eventId,
+        receivedAt: new Date(receivedAt).toISOString(),
+        ...timing,
+        ...(!reported && (delivery.failures || delivery.rateLimited || delivery.dropped) ? { delivery } : {}),
         protocol: "client",
         correlationId: safeId(entry.correlationId) ?? safeId(correlationId),
         userId,
         sessionId: safeId(entry.sessionId),
-        message: entry.message ? sanitizeText(entry.message, MAX_MESSAGE_LEN) : "client telemetry",
+        message: typeof entry.message === "string" ? sanitizeText(entry.message, MAX_MESSAGE_LEN) : "client telemetry",
         context: {
-          route: entry.route ? sanitizeText(entry.route, MAX_ROUTE_LEN) : undefined,
+          route: typeof entry.route === "string" ? sanitizeText(entry.route, MAX_ROUTE_LEN) : undefined,
           ...sanitizeContext(entry.context)
         },
-        stack: entry.stack ? sanitizeText(entry.stack, MAX_STACK_LEN) : undefined
+        stack: typeof entry.stack === "string" ? sanitizeText(entry.stack, MAX_STACK_LEN) : undefined
       });
+      reported = true;
     }
 
     res.json({ ok: true, accepted: logs.length });

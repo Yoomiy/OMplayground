@@ -27,7 +27,9 @@ Match `attemptId` to game-server telemetry and `serviceRequestId` to dedicated s
 
 Railway logs can expire or be scoped to one deployment. For Supabase exports, check the result limit. If a query reaches the 1,000-row cap seen in prior exports, split the time window and deduplicate overlaps by source and ID. Back off on rate limits. Capture the oldest and newest available times before interpreting an empty result.
 
-Use application event times where available. Browser batches arrive later and the [ingestion handler](../packages/observability/src/telemetryIngest.ts) currently omits the client timestamp. Compare relative timings within an attempt. Avoid reconstructing exact request order across services from ingestion times alone.
+For browser events, compare `clientTimestamp` with `receivedAt` on updated services. The signed difference `deliveryDelayMs` includes queueing, network delay and clock skew. Negative or implausible differences suggest the clocks disagree. Prefer same-attempt elapsed times for duration. Older records may have only server log time. A missing user ID can indicate an anonymous beacon or unavailable auth.
+
+Deduplicate by `eventId` when present. Check [delivery counters](LOGGING.md#interpreting-browser-delivery) before treating a missing event as evidence of a failed launch. If many requests are rate limited, inspect whether affected clients share an exit and compare both destinations separately.
 
 ## Did the game load?
 

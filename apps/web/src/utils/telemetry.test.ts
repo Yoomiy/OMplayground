@@ -1,3 +1,4 @@
+import { supabase } from "@/lib/supabase";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/supabase", () => ({
@@ -59,10 +60,13 @@ describe("client telemetry queue", () => {
     await flushTelemetry("game-server");
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock.mock.calls[0][1]?.body).toBe(fetchMock.mock.calls[1][1]?.body);
+    const first = JSON.parse(fetchMock.mock.calls[0][1].body);
+    const retry = JSON.parse(fetchMock.mock.calls[1][1].body);
+    expect(first.logs).toEqual(retry.logs);
+    expect(retry.delivery.failures).toBe(1);
   });
 
-  it("does not beacon-flush a queue whose head is being fetched", async () => {
+  it("beacons only the tail while a fetch owns the head", async () => {
     vi.useRealTimers();
     let resolveFetch: ((response: { ok: boolean; status: number }) => void) | undefined;
     const fetchMock = vi
@@ -88,16 +92,15 @@ describe("client telemetry queue", () => {
 
     reportTelemetry({ level: "error", message: "queued-after-fetch" }, "game-server");
     listeners.get("pagehide")?.();
-    expect(sendBeacon).not.toHaveBeenCalled();
+    expect(sendBeacon).toHaveBeenCalledTimes(1);
+    const body = sendBeacon.mock.calls[0] as unknown as [string, Blob];
+    expect(JSON.parse(await body[1].text()).logs).toEqual([expect.objectContaining({ message: "queued-after-fetch" })]);
 
     resolveFetch?.({ ok: true, status: 200 });
     await inFlight;
     await flushTelemetry("game-server");
 
-    const secondBatch = JSON.parse(fetchMock.mock.calls[1][1]?.body as string) as {
-      logs: Array<{ message: string }>;
-    };
-    expect(secondBatch.logs).toEqual([expect.objectContaining({ message: "queued-after-fetch" })]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -127,5 +130,107 @@ it("retains independent user retry failures within the normal deduplication wind
     expect(JSON.parse(fetchMock.mock.calls[0][1].body).logs).toHaveLength(2);
   } finally {
     vi.unstubAllGlobals();
+  }
+});
+
+describe("bounded delivery", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("protects the in-flight prefix during overflow and reports drops once", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal("fetch", fetchMock);
+    for (let i = 0; i < 111; i++) reportTelemetry({ level: "info", message: "event-" + i });
+    await vi.advanceTimersByTimeAsync(55_000);
+    const batches = fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body));
+    expect(batches).toHaveLength(10);
+    expect(batches[1].logs[0].message).toBe("event-21");
+    expect(batches[9].logs[9].message).toBe("event-110");
+    expect(batches.reduce((sum, batch) => sum + batch.delivery.dropped, 0)).toBe(11);
+  });
+
+  it("honors rate limits even on bursts and reconnect", async () => {
+    vi.useFakeTimers();
+    const events = new EventTarget();
+    vi.stubGlobal("window", Object.assign(events, { location: { pathname: "/" } }));
+    installGlobalTelemetry();
+    const fetchMock = vi.fn().mockResolvedValueOnce(new Response(null, { status: 429, headers: { "Retry-After": "20" } }))
+      .mockResolvedValue({ ok: true });
+    vi.stubGlobal("fetch", fetchMock);
+    reportTelemetry({ level: "warn", message: "rate-limited" });
+    await flushTelemetry();
+    for (let i = 0; i < 12; i++) reportTelemetry({ level: "info", message: "burst-" + i });
+    events.dispatchEvent(new Event("online"));
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(7000);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body).delivery).toMatchObject({ rateLimited: 1, failures: 1 });
+  });
+
+  it("uses anonymous delivery after stalled auth and retries an aborted fetch on reconnect", async () => {
+    vi.useFakeTimers();
+    const events = new EventTarget();
+    vi.stubGlobal("window", Object.assign(events, { location: { pathname: "/" } }));
+    installGlobalTelemetry();
+    vi.mocked(supabase.auth.getSession).mockImplementationOnce(() => new Promise(() => {}))
+      .mockRejectedValueOnce(new Error("expired"));
+    const fetchMock = vi.fn().mockImplementationOnce((_, init) =>
+      new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(new Error("timeout")))))
+      .mockResolvedValue({ ok: true });
+    vi.stubGlobal("fetch", fetchMock);
+    reportTelemetry({ level: "warn", message: "stalled" });
+    const pending = flushTelemetry();
+    await vi.advanceTimersByTimeAsync(11500);
+    await pending;
+    events.dispatchEvent(new Event("online"));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (const [, init] of fetchMock.mock.calls) expect(init.headers.Authorization).toBeUndefined();
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body).delivery.failures).toBe(1);
+  });
+
+  it("hands hidden work to pagehide during auth without a duplicate fetch", async () => {
+    vi.useFakeTimers();
+    const events = new EventTarget();
+    vi.stubGlobal("window", Object.assign(events, { location: { pathname: "/" } }));
+    vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "hidden" }));
+    const sendBeacon = vi.fn(() => true);
+    vi.stubGlobal("navigator", { sendBeacon });
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    installGlobalTelemetry();
+    reportTelemetry({ level: "info", message: "tab-exit" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    events.dispatchEvent(new Event("pagehide"));
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(sendBeacon).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+it("bounds UTF-8 bodies and skips unserializable data without losing later events", async () => {
+  vi.useFakeTimers();
+  try {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal("fetch", fetchMock);
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    reportTelemetry({ level: "info", message: "invalid", context: circular });
+    for (let i = 0; i < 3; i++) {
+      reportTelemetry({ level: "info", message: "entry-" + i, context: { value: "א".repeat(9000) } });
+    }
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).delivery.dropped).toBe(1);
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(new TextEncoder().encode(init.body).length).toBeLessThanOrEqual(30_000);
+    }
+  } finally {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
   }
 });

@@ -6,14 +6,20 @@ This inventory describes the code in this checkout. Confirm which builds are dep
 
 | Flow | What we can establish | What remains uncertain |
 | --- | --- | --- |
+| Sign-in and refresh | Supabase Auth requests, [session lookup errors](../apps/web/src/hooks/useAuth.tsx), solo save recovery in submitted timelines | [Password retries](../apps/web/src/lib/password.ts) can produce multiple requests per sign-in. No common ID links sign-in to the eventual access decision or abandonment. |
+| Board multiplayer | [JOIN_ROOM acknowledgement](../apps/game-server/src/index.ts) duration and result, [client failures](../apps/web/src/game/GameSessionContainer.tsx), socket lifecycle | Server acknowledgement cannot confirm the browser rendered the first board. Joining again can reflect reconnection. |
+| Board voice | Token outcome, [browser connection errors](../apps/web/src/hooks/useGameVoiceChat.ts) and LiveKit events | An issued token does not establish that a participant heard audio. |
+| Direct messages | [Inbox operation](../apps/web/src/lib/directMessages.ts) transport errors, RPC errors and invalid responses | No reliable end-to-end duration or link from a failed send to recipient display after retry. Keep message contents out of diagnostics. |
+| Challenges | [Operation failures](../apps/web/src/lib/challengeApi.ts), [refresh and room-entry failures](../apps/web/src/components/ChallengeDock.tsx) | A successful challenge response does not establish a successful room join. A failed refresh can affect several challenges. |
+| Voxel | [Dedicated service events](../apps/voxel-server/src/service-events.ts) distinguish admission, worker readiness, checkpoint and lease failures. [Input recovery](../games/voxel/src/client/runtime.ts) reports RECOVERED. | A worker or input recovery cannot prove a world resumed on screen. This runtime uses a separate reporting path. |
 | Rocket and Wobble | Parent attempt, config, frame origin, startup milestones, failure stage, launch response ID when present, first game state, observed exits and automatic backup link via `fallbackOf` | Cross-origin resource errors and exits that never reach telemetry |
 | Solo launch | Save and module timing, manual retry lineage, delays, exits and [mode-specific milestones](solo-game-integration.md#startup-and-saved-progress) | Actual first interaction, early route failures and games that expose only document load |
 | Solo saves | Rejected writes in Supabase, local unsaved warning and queued recovery | Whether the latest pending snapshot was durably restored after recovery |
 | Web assets | Recognized React boundary and unhandled chunk errors carry available filenames. First visible same-origin frame resource error on selected file types can include HTTP status. | Caught errors can follow other paths. A changed entry alone cannot identify why a download failed. |
-| Classroom | Admission, participant events, reconnect UI, presentation delivery result and publish failures | Whether each participant saw or heard the track after reconnect |
+| Classroom | [Token, RTC connection and error events](../apps/web/src/pages/ClassroomPage.tsx), participant events, reconnect UI, presentation delivery result and publish failures | Whether each participant saw or heard the track after reconnect |
 | Drawing | Delayed acknowledgement, subsequent completion or disconnect, revision checks | User-visible duration when the browser stops reporting |
 | Feedback | Optional [local timeline](#feedback-timeline) including launch attempts, retries, classroom state and network changes | Activity before sign-in, a reload, a different tab or the retained window |
-| Telemetry delivery | Bounded queues, retries, deduplication and page-exit beacon | Lost batches, exact client event time at ingestion and failures before the app starts |
+| Telemetry delivery | [Client and server timing, retry IDs and delivery counters](LOGGING.md#interpreting-browser-delivery) | Clock skew, unacknowledged beacons, terminal losses and failures before the app starts |
 
 ## Feedback timeline
 
@@ -27,9 +33,15 @@ Apply the [nullable column migration](../supabase/migrations/20261217204600_feed
 
 Submit a test report with logs enabled and another with logs disabled. Check both in the viewer, including switching accounts in a shared tab. Follow the [rollout checks](deployment-checks.md#manual-rollout-checks) during busy use. Check both successful and failed paths. Compare like releases and network conditions. Report missing outcomes separately. A timeout followed by a successful backup can describe one interrupted launch. Use `fallbackOf` for an automatic backup and `retryOf` for a manual solo retry. Without a link, label associations as inferred.
 
-## Remaining diagnostics stages
+## Stage 4 audit and measurement plan
 
-3. **Delivery.** Preserve browser event time separately from ingestion time, test offline and exit behavior and quantify losses before deciding whether local persistence is justified.
-4. **Monitoring.** Measure time to playable state, completion, unknown outcomes and backup recovery by game and build. Define denominators before reporting rates. Keep retries distinct from new launches.
+Use the following rules for the first post-rollout comparison. Choose comparable busy periods, record the active deployments and include follow-up time for retries that cross the window boundary.
 
-Update the table when instrumentation changes. Move a planned item into implemented coverage only after checking the emitted fields through ingestion. Record production observations separately from the code contract.
+1. **Embedded games.** Start with distinct startup attempt IDs. Collapse a linked automatic backup into its original launch. Keep manual retries separate. Count live, failed, explicitly exited and unresolved launches separately. Measure time to first state from the original start, including fallback time. Report backup successes over observed backup starts. Flag orphan results when the start is missing.
+2. **Solo games.** Group observed summaries by game and mode. A delay can precede success. The local feedback timeline has a start marker, but ordinary solo telemetry lacks an independent start count. Report time distributions among observed outcomes only. Do not publish a population success rate from those records or treat resume-choice time as download latency.
+3. **Other flows.** Count distinct affected accounts when identified and report anonymous events separately. Compare operation errors with matching server outcomes where possible. Keep social refresh errors separate from user actions, token issuance separate from admission, and persistence separate from render or playback.
+4. **Delivery quality.** Split by destination, deduplicate event IDs, inspect rate limiting, drops and clock skew. Compare raw counts alongside coverage. A decline in delivered errors alone cannot demonstrate improvement.
+
+After rollout, prioritize a local export analysis script for embedded launch outcomes and delivery quality. If the first comparison needs a solo denominator, add a single start record per attempt. Investigate board first-render evidence if join reports remain unexplained. Defer extra success logging on high-volume social operations, durable client queues and a dashboard until the evidence warrants them.
+
+Update the table when instrumentation changes. Verify fields through ingestion and record production observations separately from the code contract.

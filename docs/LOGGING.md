@@ -77,7 +77,13 @@ must never depend on telemetry delivery.
 
 The [browser reporter](../apps/web/src/utils/telemetry.ts) buffers up to 100 entries per destination, normally flushes after five seconds or at ten entries, and retries failed requests with backoff. Matching fingerprints within three seconds can collapse. Include an attempt-specific `dedupeKey` for separate retries and put the searchable attempt ID in context too. The key itself stays local.
 
-The page-exit beacon can send one batch per idle destination. A busy queue, overflow, navigation or network failure can leave gaps. The [server handler](../packages/observability/src/telemetryIngest.ts) redacts context and replaces it with a truncation marker above 4,000 serialized characters. It currently omits the browser timestamp. Include elapsed time for multi-step operations and check the resulting server record before relying on a new field.
+A hidden tab tries a keepalive flush. On page exit, a beacon can take over a batch awaiting authentication or send only events queued behind a running fetch. An accepted beacon means browser handoff. Delivery remains unconfirmed. The client limits each body to 30,000 bytes, skips unserializable entries and entries above 24,000 bytes, and protects in-flight entries on overflow.
+
+Session lookup has a 1.5 second budget. Without a token the event can arrive anonymously. Fetch aborts after ten seconds. Going online triggers an early retry. HTTP 429 responses pause delivery for the numeric Retry-After interval (capped at five minutes), defaulting to a minute when unavailable. New events cannot bypass the rate-limit pause.
+
+The [server handler](../packages/observability/src/telemetryIngest.ts) retains valid UTC millisecond `clientTimestamp`, records `receivedAt` before auth validation and computes signed `deliveryDelayMs`. The logger's own time remains intact. Context above 4,000 serialized characters after redaction becomes a truncation marker. When available, `eventId` survives retry. Each worker suppresses duplicate IDs for up to five minutes with a 10,000-ID limit. Deduplicate across workers and overlapping exports separately.
+
+A batch can carry `delivery.failures` (failed sends including 429), `delivery.rateLimited` (429 subset) and `delivery.dropped` (overflow or serialization limits). Read counters once on the first new event in that batch. They describe earlier client observations, not all losses. A tab that never delivers another batch cannot report final losses. Avoid summing retries as distinct player failures.
 
 For new flows, document what establishes success, which failures are caught locally and how retries and cancellations appear. Use safe identifiers and bounded metadata. Keep credentials, full asset URLs with query strings, saved progress and feedback text out of telemetry. Update [diagnostics coverage](diagnostics-coverage.md) when the observable behavior changes.
 
