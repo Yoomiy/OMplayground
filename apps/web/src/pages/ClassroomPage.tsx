@@ -575,6 +575,7 @@ export function ClassroomPage() {
         );
 
         s?.emit("JOIN_ROOM", { sessionId: drawSessionId }, (reply: any) => {
+          if (cancelled) return;
           if (!reply?.ok) {
             console.warn("Failed to join classroom drawgame room:", reply?.error);
             reportTelemetry(
@@ -596,6 +597,7 @@ export function ClassroomPage() {
       });
 
       s.on("connect_error", (err) => {
+        if (cancelled) return;
         setDrawSocketReady(false);
         reportTelemetry(
           {

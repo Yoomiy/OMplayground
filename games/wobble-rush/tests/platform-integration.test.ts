@@ -772,6 +772,21 @@ test("ownership transfer retires players and observers before delayed saves", as
   expect(update).not.toHaveBeenCalled()
 })
 
+test("socket close respects external completion without a failed leave save", async () => {
+  const { gateway, room } = await fixture()
+  gateway.row.status = "completed"
+  const update = spyOn(gateway, "update")
+  await room.socketClosed(HOST)
+  expect(room.retirementReason).toBe("SESSION_COMPLETED")
+  expect(update).not.toHaveBeenCalled()
+})
+
+test("socket close still reports a concurrent roster change", async () => {
+  const { gateway, room } = await fixture()
+  gateway.row.player_ids = [HOST]
+  await expect(room.socketClosed(HOST)).rejects.toThrow("SESSION_CHANGED")
+})
+
 test("shutdown respects external completion even with an unchanged roster", async () => {
   const { gateway, room } = await fixture()
   gateway.row.status = "completed"

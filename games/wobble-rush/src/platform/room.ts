@@ -273,6 +273,22 @@ export class PlaygroundWobbleRoom {
       })
   }
 
+  async socketClosed(userId: string): Promise<void> {
+    try {
+      await this.detached(userId)
+    } catch (error) {
+      // A completed session can be discovered during the disconnect write.
+      // retireIfStale already logged it and fenced the old room.
+      if (
+        this.retirementReason === "SESSION_COMPLETED" &&
+        error instanceof AdmissionError &&
+        error.code === "SESSION_CHANGED"
+      )
+        return
+      throw error
+    }
+  }
+
   async detached(userId: string): Promise<void> {
     if (this.retirementReason) return
     if (this.observers.delete(userId)) {

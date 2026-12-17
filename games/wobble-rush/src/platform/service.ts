@@ -672,7 +672,7 @@ export function createPlatformService(options: PlatformServiceOptions) {
         if (peer.room)
           void peer.room
             .run(async () => {
-              if (!connections.has(identity)) await peer.room?.detached(profile.userId)
+              if (!connections.has(identity)) await peer.room?.socketClosed(profile.userId)
             })
             .catch(() =>
               platformLog("error", "WOBBLE_LEAVE_SAVE_FAILED", {
