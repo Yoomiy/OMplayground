@@ -10,6 +10,8 @@ import {
   encodeFullCanonicalDrawingState,
   isCanonicalDrawingDirty,
   markCanonicalDrawingPersisted,
+  markDrawingSyncDelayed,
+  matchesPendingDrawingSync,
   snapshotCanonicalDrawingState
 } from "./canonicalDrawingState";
 
@@ -202,4 +204,19 @@ describe("canonical drawing live state", () => {
     markCanonicalDrawingPersisted(state, state.revision);
     expect(isCanonicalDrawingDirty(state)).toBe(false);
   });
+});
+
+it("accepts a late acknowledgment once without opening the board to a stale socket", () => {
+  const sync = { sessionId: "class", token: "new", operationId: "current", acknowledged: false };
+  expect(markDrawingSyncDelayed(sync, "previous")).toBe(false);
+  expect(markDrawingSyncDelayed(sync, "current")).toBe(true);
+  expect(markDrawingSyncDelayed(sync, "current")).toBe(false);
+  expect(canApplyCanonicalDrawingSocketUpdate(sync, "class")).toBe(false);
+  expect(matchesPendingDrawingSync(sync, "class", "old")).toBe(false);
+  expect(matchesPendingDrawingSync(sync, "other", "new")).toBe(false);
+  expect(matchesPendingDrawingSync(sync, "class", "new")).toBe(true);
+  sync.acknowledged = true;
+  expect(matchesPendingDrawingSync(sync, "class", "new")).toBe(false);
+  expect(markDrawingSyncDelayed(sync, "current")).toBe(false);
+  expect(canApplyCanonicalDrawingSocketUpdate(sync, "class")).toBe(true);
 });

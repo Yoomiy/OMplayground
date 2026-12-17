@@ -84,6 +84,8 @@ import {
   encodeFullCanonicalDrawingState,
   isCanonicalDrawingDirty,
   markCanonicalDrawingPersisted,
+  markDrawingSyncDelayed,
+  matchesPendingDrawingSync,
   snapshotCanonicalDrawingState,
   type CanonicalDrawingLiveState
 } from "./canonicalDrawingState";
@@ -802,18 +804,18 @@ io.on("connection", (socket) => {
     });
     const timer = setTimeout(() => {
       const pending = socket.data.canonicalDrawingSync;
-      if (pending?.operationId !== operationId || pending.acknowledged) return;
+      if (!pending || !markDrawingSyncDelayed(pending, operationId)) return;
       const phase = drawingSyncPhase(reason);
       logger.warn({
         correlationId: socket.data.correlationId,
         userId,
         sessionId: room.sessionId,
         protocol: "socket",
-        message: "Canonical drawing sync timed out",
+        message: "Canonical drawing sync still awaiting acknowledgment",
         context: {
           ...drawingLogContext(room, phase),
-          event: phase === "initial_sync" ? "DRAWING_INITIAL_SYNC_FAILED" : "DRAWING_RECOVERY_SYNC_FAILED",
-          status: "failed",
+          event: phase === "initial_sync" ? "DRAWING_INITIAL_SYNC_DELAYED" : "DRAWING_RECOVERY_SYNC_DELAYED",
+          status: "pending",
           code: "SYNC_ACK_TIMEOUT",
           reason,
           attempts: pending.attempts,
@@ -1453,8 +1455,7 @@ io.on("connection", (socket) => {
       if (
         !room ||
         !isCanonicalDrawingRoom(room) ||
-        sync?.sessionId !== sessionId ||
-        sync.token !== payload?.syncToken
+        !matchesPendingDrawingSync(sync, sessionId, payload?.syncToken)
       ) {
         return;
       }
@@ -1482,6 +1483,7 @@ io.on("connection", (socket) => {
           event: drawingSyncPhase(sync.reason) === "initial_sync" ? "DRAWING_INITIAL_SYNC_COMPLETED" : "DRAWING_RECOVERY_SYNC_COMPLETED",
           status: "success",
           reason: sync.reason,
+          delayed: Boolean(sync.delayReported),
           attempts: sync.attempts,
           duration_ms: Date.now() - (sync.startedAt ?? Date.now())
         }
@@ -1940,17 +1942,17 @@ io.on("connection", (socket) => {
             recipient.emit("DRAWING_SYNC", { sessionId, yjsUpdate, syncToken });
             const timer = setTimeout(() => {
               const pending = recipient.data.canonicalDrawingSync;
-              if (pending?.operationId !== operationId || pending.acknowledged) return;
+              if (!pending || !markDrawingSyncDelayed(pending, operationId)) return;
               logger.warn({
                 correlationId: recipient.data.correlationId,
                 userId: recipient.data.userId,
                 sessionId,
                 protocol: "socket",
-                message: "Canonical drawing recovery sync timed out",
+                message: "Canonical drawing recovery sync still awaiting acknowledgment",
                 context: {
                   ...drawingLogContext(room, "recovery_sync"),
-                  event: "DRAWING_RECOVERY_SYNC_FAILED",
-                  status: "failed",
+                  event: "DRAWING_RECOVERY_SYNC_DELAYED",
+                  status: "pending",
                   code: "SYNC_ACK_TIMEOUT",
                   reason: "clear",
                   attempts: 1,
@@ -2631,6 +2633,7 @@ io.on("connection", (socket) => {
             event: phase === "initial_sync" ? "DRAWING_INITIAL_SYNC_FAILED" : "DRAWING_RECOVERY_SYNC_FAILED",
             status: "failed",
             code: "DISCONNECTED_BEFORE_ACK",
+            delayed: Boolean(pendingSync.delayReported),
             reason: pendingSync.reason,
             duration_ms: Date.now() - (pendingSync.startedAt ?? Date.now())
           }

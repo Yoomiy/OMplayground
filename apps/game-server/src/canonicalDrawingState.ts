@@ -33,12 +33,28 @@ export interface CanonicalDrawingSocketSync {
   sessionId: string;
   token: string;
   acknowledged: boolean;
+  delayReported?: boolean;
   /** Canonical revision included in the document this socket was served. */
   revision?: number;
   operationId?: string;
   startedAt?: number;
   attempts?: number;
   reason?: string;
+}
+
+/** A slow binding may still acknowledge. Never invalidate its token just for being late. */
+export function markDrawingSyncDelayed(sync: CanonicalDrawingSocketSync | undefined, operationId: string) {
+  if (!sync || sync.operationId !== operationId || sync.acknowledged || sync.delayReported) return false;
+  sync.delayReported = true;
+  return true;
+}
+
+export function matchesPendingDrawingSync(
+  sync: CanonicalDrawingSocketSync | undefined,
+  sessionId: string | undefined,
+  token: string | undefined
+): sync is CanonicalDrawingSocketSync {
+  return Boolean(sync && !sync.acknowledged && sync.sessionId === sessionId && sync.token === token);
 }
 
 // A full canonical update is base64 encoded for Socket.IO. Keep the binary

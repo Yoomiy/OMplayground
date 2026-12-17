@@ -533,6 +533,9 @@ export function ClassroomPage() {
     if (!drawSessionId || connState !== "connected" || !classroomBoardToken) return;
     let cancelled = false;
     let s: Socket | null = null;
+    // Telemetry batches share an ingestion timestamp. Measure attempts on the client.
+    const socketStarted = performance.now();
+    let connectionErrors = 0;
 
     void (async () => {
       if (cancelled) return;
@@ -570,6 +573,8 @@ export function ClassroomPage() {
             context: {
               appArea: "classroom",
               event: "CLASSROOM_DRAW_SOCKET_CONNECTED",
+              elapsedMs: Math.round(performance.now() - socketStarted),
+              connectionErrors,
               roomCode
             }
           },
@@ -601,6 +606,7 @@ export function ClassroomPage() {
       s.on("connect_error", (err) => {
         if (cancelled) return;
         setDrawSocketReady(false);
+        connectionErrors += 1;
         reportTelemetry(
           {
             level: "warn",
@@ -609,6 +615,8 @@ export function ClassroomPage() {
             context: {
               appArea: "classroom",
               event: "CLASSROOM_DRAW_SOCKET_ERROR",
+              elapsedMs: Math.round(performance.now() - socketStarted),
+              connectionErrors,
               error: err.message
             }
           },
