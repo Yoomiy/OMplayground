@@ -16,3 +16,4 @@
 83. speed up voxel world resume by reducing checkpoint Storage requests (64 KiB across 82 objects took 12.9s; earlier restores hit the 30s join timeout).
 84. revisit Supabase performance during a busy recess after rollout, especially Voxel ownership losses and memory pressure (tmp/supabase_performance_2026-12-15.md).
 85. After rollout verify solo saves, embedded game readiness, classroom reconnection, media visibility and delayed drawing sync (tmp/production_followup_2026-12-17.md).
+86. After rollout, check whether solo game assets (including WASM) or frontend chunks repeatedly fail on networks where Railway works. If confirmed, pilot a version-matched Railway backup for affected assets.
