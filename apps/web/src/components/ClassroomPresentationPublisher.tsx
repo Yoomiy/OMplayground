@@ -1,6 +1,6 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useSyncExternalStore, useMemo, useRef, useState } from "react";
 import { BlobReader, BlobWriter, TextWriter, ZipReader, type Entry } from "@zip.js/zip.js";
-import { Track, VideoPreset, type Room, type TrackPublishOptions } from "livekit-client";
+import { ConnectionState, RoomEvent, Track, VideoPreset, type Room, type TrackPublishOptions } from "livekit-client";
 import { reportCaughtError } from "@/utils/telemetry";
 import { shouldPublishClassroomMaterial } from "@/lib/classroomLifecycle";
 import {
@@ -918,15 +918,31 @@ export const ClassroomPresentationPublisher = forwardRef<ClassroomPresentationPu
     if (!response.ok) throw new Error("presentation_state_rejected");
   }, [classroomRequest, presenterEpoch, presenterToken, room, roomCode]);
 
+  const subscribeConnection = useCallback((notify: () => void) => {
+    room?.on(RoomEvent.ConnectionStateChanged, notify);
+    return () => { room?.off(RoomEvent.ConnectionStateChanged, notify); };
+  }, [room]);
+  const connected = useSyncExternalStore(subscribeConnection, () => room?.state === ConnectionState.Connected);
+  const activePublisher = useRef<Room | null>(null);
+  useLayoutEffect(() => {
+    activePublisher.current = canPresent && visible ? room : null;
+    return () => { activePublisher.current = null; };
+  }, [room, canPresent, visible, presenterEpoch]);
+
   const publish = useCallback(async () => {
     const material = selectedRef.current;
-    if (!room || !material || !canPresent || preparingRef.current || isPublished || publishingRef.current) return;
+    if (!room || !connected || activePublisher.current !== room || !material || !canPresent || preparingRef.current || isPublished || publishingRef.current) return;
+    const checkRoom = () => {
+      if (activePublisher.current !== room || room.state !== ConnectionState.Connected)
+        throw new DOMException("Presentation interrupted", "AbortError");
+    };
     publishingRef.current = true;
     try {
     const publisher = publishCanvasRef.current;
     if (!publisher) return;
     if (publishedTracksRef.current.length > 0) {
       for (const track of publishedTracksRef.current) {
+        checkRoom();
         await room.localParticipant.publishTrack(track, {
           ...(material.kind === "document" || material.kind === "image" ? DOCUMENT_PUBLISH_OPTIONS : VIDEO_PUBLISH_OPTIONS),
           source: track.kind === "audio" ? Track.Source.ScreenShareAudio : Track.Source.ScreenShare,
@@ -940,6 +956,7 @@ export const ClassroomPresentationPublisher = forwardRef<ClassroomPresentationPu
         startStaticFrameHeartbeat(videoTrack);
       }
       if (material.state.wasPlaying && mediaRef.current) await mediaRef.current.play().catch(() => {});
+      checkRoom();
       await sendPresentationState("started");
       setIsPublished(true);
       return;
@@ -990,6 +1007,7 @@ export const ClassroomPresentationPublisher = forwardRef<ClassroomPresentationPu
     }
     try {
       for (const track of tracks) {
+        checkRoom();
         await room.localParticipant.publishTrack(track, {
           ...(material.kind === "document" || material.kind === "image" ? DOCUMENT_PUBLISH_OPTIONS : VIDEO_PUBLISH_OPTIONS),
           source: track.kind === "audio" ? Track.Source.ScreenShareAudio : Track.Source.ScreenShare,
@@ -1004,6 +1022,7 @@ export const ClassroomPresentationPublisher = forwardRef<ClassroomPresentationPu
       }
       publishedTracksRef.current = tracks;
       if (material.state.wasPlaying && mediaRef.current) await mediaRef.current.play().catch(() => {});
+      checkRoom();
       await sendPresentationState("started");
       setIsPublished(true);
     } catch (error) {
@@ -1014,7 +1033,7 @@ export const ClassroomPresentationPublisher = forwardRef<ClassroomPresentationPu
     } finally {
       publishingRef.current = false;
     }
-  }, [canPresent, isPublished, removePublishedTracks, renderVisual, room, sendPresentationState, startStaticFrameHeartbeat]);
+  }, [canPresent, connected, isPublished, removePublishedTracks, renderVisual, room, sendPresentationState, startStaticFrameHeartbeat]);
 
   useEffect(() => {
     if (!canPresent || !selected) return;
@@ -1027,6 +1046,7 @@ export const ClassroomPresentationPublisher = forwardRef<ClassroomPresentationPu
       preparedMaterialId
     })) {
       void publish().catch((error) => {
+        if (error instanceof DOMException && error.name === "AbortError") return;
         console.error("Classroom presentation publish failed", error);
         reportCaughtError("Classroom presentation publish failed", error, { appArea: "classroom-presentation", operation: "publish", roomCode }, "classroom-server");
         onError("לא ניתן לפרסם את לוח המדיה.");

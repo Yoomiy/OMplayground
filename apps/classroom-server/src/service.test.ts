@@ -715,7 +715,7 @@ test("teacher settings and presenter transfer enforce live permissions; ending c
   const update = jest
     .spyOn(RoomServiceClient.prototype, "updateParticipant")
     .mockResolvedValue({} as never);
-  jest
+  const send = jest
     .spyOn(RoomServiceClient.prototype, "sendData")
     .mockResolvedValue({} as never);
   const remove = jest
@@ -767,6 +767,21 @@ test("teacher settings and presenter transfer enforce live permissions; ending c
       c[2]?.permission?.canPublishSources?.includes(TrackSource.SCREEN_SHARE),
     );
     expect(permissions.some((c) => c[1] === kid)).toBe(true);
+    const unavailable = Object.assign(new Error("no response from servers"), { code: "unavailable" });
+    send.mockRejectedValueOnce(unavailable);
+    const hidden = await post("classroom-presentation-visibility", {
+      roomCode: "ROOM", visible: false,
+    }).expect(200);
+    expect(hidden.body.delivery).toBe("empty");
+    expect(f.room.settings.presentationVisible).toBe(false);
+    send.mockRejectedValueOnce(unavailable);
+    jest.mocked(RoomServiceClient.prototype.listRooms).mockResolvedValueOnce([
+      { name: "classroom-ROOM", numParticipants: 2 },
+    ] as never);
+    await post("classroom-presentation-visibility", {
+      roomCode: "ROOM", visible: true,
+    }).expect(500);
+    expect(f.room.settings.presentationVisible).toBe(true);
     const ended = await post("classroom-end", { roomCode: "ROOM" }).expect(200);
     expect(ended.body).toMatchObject({
       success: true,

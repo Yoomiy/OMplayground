@@ -374,6 +374,34 @@ export async function broadcastClassroomData(
   );
 }
 
+/** Only for notifications whose authoritative state is already persisted. */
+export async function notifyClassroomIfOccupied(
+  roomCode: string,
+  message: Record<string, unknown>,
+): Promise<"sent" | "empty"> {
+  try {
+    await broadcastClassroomData(roomCode, message);
+    return "sent";
+  } catch (error) {
+    const code = (error as { code?: string } | null)?.code;
+    if (code !== "unavailable" && code !== "not_found") throw error;
+    const client = getRoomServiceClient();
+    if (!client) throw error;
+    const name = classroomLiveKitRoom(roomCode);
+    // Never infer an empty room from a timeout alone. Preserve the original
+    // failure when the follow-up lookup itself cannot reach LiveKit.
+    const rooms = await client.listRooms([name]).catch(() => null);
+    if (!rooms) throw error;
+    const room = rooms.find((candidate) => candidate.name === name);
+    if (!room) return "empty";
+    if (room.numParticipants === 0) {
+      const participants = await client.listParticipants(name).catch(() => null);
+      if (participants?.length === 0) return "empty";
+    }
+    throw error;
+  }
+}
+
 export async function sendClassroomDataToParticipant(
   roomCode: string,
   participantIdentity: string,

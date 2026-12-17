@@ -20,6 +20,7 @@ import {
   removeClassroomParticipant,
   sendClassroomDelegateEnrollment,
   broadcastClassroomData,
+  notifyClassroomIfOccupied,
   sendClassroomDataToParticipant,
   listClassroomParticipants,
   syncClassroomPresenterPermissions,
@@ -146,7 +147,8 @@ export function mountClassroomRoutes(
   async function announceClassroomEnd(roomCode: string) {
     // Send the reason before LiveKit reports the deliberate eviction.
     try {
-      await broadcastClassroomData(roomCode, { type: "CLASSROOM_ENDED" });
+      const delivery = await notifyClassroomIfOccupied(roomCode, { type: "CLASSROOM_ENDED" });
+      if (delivery === "empty") return;
       await new Promise((resolve) => setTimeout(resolve, 150));
     } catch (error) {
       logger.warn({
@@ -1729,12 +1731,6 @@ export function mountClassroomRoutes(
       }
       const next = { ...current, visible };
       await persistPresentationState(classroom, next);
-      await broadcastClassroomData(classroom.room_code, {
-        type: "PRESENTATION_VISIBILITY",
-        visible,
-        presenterIdentity: next.presenterIdentity,
-        presenterEpoch: next.presenterEpoch,
-      });
       await appendClassroomAudit(
         req,
         classroom,
@@ -1742,7 +1738,13 @@ export function mountClassroomRoutes(
         "classroom_presentation_visibility_changed",
         { visible },
       );
-      res.json({ success: true, visible });
+      const delivery = await notifyClassroomIfOccupied(classroom.room_code, {
+        type: "PRESENTATION_VISIBILITY",
+        visible,
+        presenterIdentity: next.presenterIdentity,
+        presenterEpoch: next.presenterEpoch,
+      });
+      res.json({ success: true, visible, delivery });
     } catch (err) {
       logHttpFailure(
         logger,
