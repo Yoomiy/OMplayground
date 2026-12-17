@@ -1,3 +1,4 @@
+import { classroomDisconnectMessage, observeClassroomConnection } from "@/lib/classroomConnection";
 import { createRealtimeRefresh } from "@/lib/realtimeRefresh";
 import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { useParams, useNavigate, useSearchParams } from "react-router-dom";
@@ -236,6 +237,7 @@ export function ClassroomPage() {
   const isEndingClassroomRef = useRef(false);
   const classroomEndedByHostRef = useRef(false);
   const [connState, setConnState] = useState<"disconnected" | "connecting" | "connected">("disconnected");
+  const [rtcReconnecting, setRtcReconnecting] = useState(false);
   const [rejoiningWithAccount, setRejoiningWithAccount] = useState(false);
   const [roomAccountId, setRoomAccountId] = useState<string | null>(null);
   const [roomRole, setRoomRole] = useState<string | null>(null);
@@ -739,6 +741,7 @@ export function ClassroomPage() {
 
   // Handle participant updates in room (TEACHER ALWAYS FIRST)
   const updateParticipantList = useCallback((lkRoom: Room) => {
+    if (roomRef.current !== lkRoom) return;
     const list: CustomParticipantInfo[] = [];
 
     // Local participant
@@ -922,6 +925,7 @@ export function ClassroomPage() {
     let connectingRoom: Room | null = null;
     let mediaPreferences = rejoinMediaPreferences.current;
     setConnError(null);
+    setRtcReconnecting(false);
     if (rejoinWithAccount) setRejoiningWithAccount(true);
     else setConnState("connecting");
 
@@ -1318,50 +1322,62 @@ export function ClassroomPage() {
         handStateRef.current.delete(participant.identity);
         updateParticipantList(lkRoom);
       });
-      lkRoom.on(RoomEvent.Reconnected, () => {
-        classroomRefreshRef.current?.();
-        // Republish our own state, then hydrate peers, including anyone who joined while offline.
-        const localIdentity = lkRoom.localParticipant.identity;
-        for (const identity of handStateRef.current.keys()) {
-          if (identity !== localIdentity) handStateRef.current.delete(identity);
-        }
-        updateParticipantList(lkRoom);
-        void sendHandMessage(lkRoom, {
-          type: "HAND_RAISE",
-          handRaised: handStateRef.current.get(lkRoom.localParticipant.identity) === true
-        }).catch((error) => reportHandFailure(error, "reconnect"));
-        requestHandStates(lkRoom);
-      });
-      lkRoom.on(RoomEvent.Disconnected, (reason?: DisconnectReason) => {
-        classroomRefreshRef.current?.();
-        cancelHandSyncRef.current?.();
-        handStateRef.current.clear();
-        setIsHandRaised(false);
-        updateParticipantList(lkRoom);
-        if (
-          reason !== DisconnectReason.PARTICIPANT_REMOVED &&
-          reason !== DisconnectReason.ROOM_DELETED
-        ) return;
+      observeClassroomConnection(lkRoom, {
+        current: () => !signal.aborted && roomRef.current === lkRoom,
+        reconnecting: setRtcReconnecting,
+        recovered: () => {
+          classroomRefreshRef.current?.();
+          // Republish our own state, then hydrate peers, including anyone who joined while offline.
+          const localIdentity = lkRoom.localParticipant.identity;
+          for (const identity of handStateRef.current.keys()) {
+            if (identity !== localIdentity) handStateRef.current.delete(identity);
+          }
+          updateParticipantList(lkRoom);
+          void sendHandMessage(lkRoom, {
+            type: "HAND_RAISE",
+            handRaised: handStateRef.current.get(lkRoom.localParticipant.identity) === true
+          }).catch((error) => reportHandFailure(error, "reconnect"));
+          requestHandStates(lkRoom);
+        },
+        disconnected: (reason) => {
+          classroomRefreshRef.current?.();
+          cancelHandSyncRef.current?.();
+          handStateRef.current.clear();
+          setIsHandRaised(false);
+          lkRoom.removeAllListeners();
+          setParticipants([]);
+          setActiveSpeakers([]);
+          setRoomAccountId(null);
+          setRoomRole(null);
+          setIsHost(false);
+          setIsStealthAdmin(false);
+          setClassroomAttendanceKey(null);
+          roomRef.current = null;
+          setRoom(null);
+          setConnState("disconnected");
+          setMicOn(false);
+          setCamOn(false);
+          setIsScreenSharing(false);
+          setPresentationActive(false);
+          setPresentationTitle(null);
+          if (reason !== DisconnectReason.PARTICIPANT_REMOVED && reason !== DisconnectReason.ROOM_DELETED) {
+            if (!classroomEndedByHostRef.current && !isEndingClassroomRef.current) {
+              setConnError(classroomDisconnectMessage(reason));
+            }
+            return;
+          }
+          writePresenterSessionToken(roomCode, null);
 
-        roomRef.current = null;
-        setRoom(null);
-        setConnState("disconnected");
-        setMicOn(false);
-        setCamOn(false);
-        setIsScreenSharing(false);
-        setPresentationActive(false);
-        setPresentationTitle(null);
-        writePresenterSessionToken(roomCode, null);
-
-        if (!isEndingClassroomRef.current) {
-          const classroomEnded =
-            classroomEndedByHostRef.current || reason === DisconnectReason.ROOM_DELETED;
-          const wasRemoved = !classroomEnded && reason === DisconnectReason.PARTICIPANT_REMOVED;
-          setConnError(wasRemoved ? "הוסרת מהכיתה על ידי המורה." : "השיעור הופסק על ידי המורה.");
-          navigate("/classroom-ended", {
-            replace: true,
-            state: wasRemoved ? { reason: "removed", roomCode } : undefined
-          });
+          if (!isEndingClassroomRef.current) {
+            const classroomEnded =
+              classroomEndedByHostRef.current || reason === DisconnectReason.ROOM_DELETED;
+            const wasRemoved = !classroomEnded && reason === DisconnectReason.PARTICIPANT_REMOVED;
+            setConnError(wasRemoved ? "הוסרת מהכיתה על ידי המורה." : "השיעור הופסק על ידי המורה.");
+            navigate("/classroom-ended", {
+              replace: true,
+              state: wasRemoved ? { reason: "removed", roomCode } : undefined
+            });
+          }
         }
       });
       lkRoom.on(RoomEvent.TrackPublished, () => updateParticipantList(lkRoom));
@@ -2357,6 +2373,11 @@ export function ClassroomPage() {
           </div>
         </div>
 
+        {rtcReconnecting && connState === "connected" && (
+          <span role="status" className="text-sm font-bold text-amber-700 dark:text-amber-300">
+            החיבור נקטע, מתחברים מחדש…
+          </span>
+        )}
         {recentReaction && (
           <div className="flex items-center gap-2 rounded-xl border border-indigo-300 dark:border-indigo-500/30 bg-indigo-50 dark:bg-indigo-500/10 px-3 py-1 text-xs font-bold text-indigo-800 dark:text-indigo-300 animate-bounce shadow-sm">
             <Sparkles className="size-3.5 text-indigo-500 dark:text-indigo-400" />
