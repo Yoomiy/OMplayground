@@ -73,6 +73,14 @@ for the current contract. Do not include launch tokens or reservation bodies.
 Telemetry is bounded and retried, but remains best-effort. Product correctness
 must never depend on telemetry delivery.
 
+#### Interpreting browser delivery
+
+The [browser reporter](../apps/web/src/utils/telemetry.ts) buffers up to 100 entries per destination, normally flushes after five seconds or at ten entries, and retries failed requests with backoff. Matching fingerprints within three seconds can collapse. Include an attempt-specific `dedupeKey` for separate retries and put the searchable attempt ID in context too. The key itself stays local.
+
+The page-exit beacon can send one batch per idle destination. A busy queue, overflow, navigation or network failure can leave gaps. The [server handler](../packages/observability/src/telemetryIngest.ts) redacts context and replaces it with a truncation marker above 4,000 serialized characters. It currently omits the browser timestamp. Include elapsed time for multi-step operations and check the resulting server record before relying on a new field.
+
+For new flows, document what establishes success, which failures are caught locally and how retries and cancellations appear. Use safe identifiers and bounded metadata. Keep credentials, full asset URLs with query strings, saved progress and feedback text out of telemetry. Update [diagnostics coverage](diagnostics-coverage.md) when the observable behavior changes.
+
 ### Platform metrics
 
 Use Railway, Supabase, Vercel, and LiveKit dashboards for CPU, memory, bandwidth,

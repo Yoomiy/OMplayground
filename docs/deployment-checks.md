@@ -33,3 +33,12 @@ This does not add a production or preview deployment command, change branch
 protection, or configure Railway services.
 
 See [Vercel Deployment Checks](https://vercel.com/docs/deployment-checks).
+
+## Manual rollout checks
+
+These complement CI. Record the revision, deployment, test network and observed outcome for each check. Production behavior remains pending until verified on the deployed builds.
+
+1. **Before deployment**, follow [embedded game deployment](embedded-game-deployment.md). Compare actual release files on Vercel and Railway from several regions and providers, including affected Russian networks where available. Test cold and warm loads, the prediction worker, config and sockets separately. A successful remote probe still needs a browser join check.
+2. In a controlled candidate build, test matching releases, version skew and a blocked app frame. Check that only a readiness timeout triggers one automatic switch, the failed backup offers manual retry and admission happens once. Test a stale tab against a new build, including declining refresh and the reload guard.
+3. **After deployment**, verify both games reach live state and reconnect. Compare frame and service origins with the expected release. Check [solo save recovery](solo-game-integration.md) and [classroom recovery](virtual_classrooms.md) including a delayed drawing acknowledgement.
+4. **During busy use**, compare successful, failed and unresolved attempts with a comparable earlier window. Check Supabase latency, rejected saves and Voxel ownership losses. Separate repeated retries from distinct affected users. Record evidence and uncertainty before closing follow-ups or expanding asset fallback.

@@ -1,4 +1,4 @@
-# Solo game iframe layout
+# Solo game integration
 
 Iframe solo games use a compact Home bar and fit the play area into the visible browser viewport. The iframe and its frame have the same visible bounds, with the Playground theme visible around them. The game keeps its own background inside the iframe. Native React solo games use the regular desktop shell.
 
@@ -25,3 +25,13 @@ Use the game's export settings or measure its usable layout to choose the dimens
 - Use the game's supported inputs, especially pointer and touch on a scaled frame. Check Home navigation and, where supported, saved-game resume and restart.
 
 For compiled exports, follow the [Wasm import skill](../.agents/skills/playground-import-wasm-game/SKILL.md) for export, bridge, and catalog wiring.
+
+## Startup and saved progress
+
+The container looks up the save before starting the game. With a saved row, separate time waiting for the player's resume decision from loading time. The route can load successfully while the individual game import still fails. Currently `SOLO_LOADERS` calls imports directly and a rejection can leave the loading indicator visible. The [guarded refresh](error-recovery.md) applies to the wrapped container import only in this sequence.
+
+For iframe games, verify that the bridge accepts the intended frame and game key. Check when the game sends `solo-ready` and when it can consume a restored snapshot. For Wasm games, test engine initialization separately from document load. A ready message may only indicate that the bridge accepts commands. See the [compiled game guide](../.agents/skills/playground-import-wasm-game/SKILL.md) and [planned startup diagnostics](diagnostics-coverage.md).
+
+Periodic and iframe saves share a [serialized queue](../apps/web/src/lib/soloSaveQueue.ts) per mounted account and game. On an expired JWT the queue checks for a replacement session and attempts refresh if needed. It pauses writes with the rejected token until a different token arrives. Newer snapshots of the same kind can supersede pending writes. The queue lives in memory. Leaving, reloading or changing accounts can discard pending work. Solo drawing has a separate local draft store.
+
+For rollout validation, suspend a tab, resume with expired credentials and test refresh from another tab. Confirm the unsaved warning clears after persistence and reopen the game to verify the latest state. A successful token refresh alone cannot establish that the snapshot was saved.

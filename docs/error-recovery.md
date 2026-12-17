@@ -10,7 +10,7 @@ Expected request failures stay in the feature that made the request. They must n
 | Direct messages | Validate threads, participants, messages and counts before updating state. Keep messages/drafts in the shared provider; retrying a failed panel does not discard the draft. Older-page failures have a local retry and preserve the reading position. Both the floating view and full inbox use the panel boundary. |
 | Online players | Request errors and retries stay in the list on home and teacher pages. A rendering failure replaces the list only. |
 | Room chat / voice | Independent rendering boundaries keep a chat or voice failure from unmounting the game connection. Room chat drafts live above its boundary. Board voice starts after successful room admission and stops on disconnect. Voice retry reconnects voice only. |
-| Embedded games | Rocket/Wobble startup failures remove the failed frame and offer an in-app retry. Keep the canvas covered until a validated handshake and game state arrive. See [embedded game recovery](embedded-game-recovery.md). |
+| Embedded games | Rocket and Wobble try Railway once on app-frame readiness timeout before offering manual retry. Other startup failures go straight to manual retry. Keep the canvas covered until a validated handshake and game state arrive. See [embedded game recovery](embedded-game-recovery.md). |
 | Catalog / open rooms / saved sessions | Local errors with retry. Background request failures retain existing rows. Account changes clear account-scoped rows; stale responses cannot replace another account's session list. |
 | Profile loading | Rejected requests settle the loading state. A failed refresh preserves the previous profile. An initial failure has a retry on protected routes instead of leaving home beneath a permanent loading overlay. |
 | Room / invitation lookup | Failed requests have a retry. A transport failure is not labeled an invalid invitation. Successful empty lookups retain their normal unavailable/not-found behavior. |
@@ -27,6 +27,12 @@ diagnostics; a React boundary alone cannot provide that recovery.
 Challenge, inbox, and session-list polling use a retry gate: transient failures back off, and missing RPC/table/column responses pause automatic requests until an explicit retry. A schema mismatch cannot be repaired by retrying before the server migration is deployed. Malformed inbox/challenge responses are reported without logging payloads or message contents.
 
 Boundary telemetry records `context.scope` plus the current route and component stack, using the current shell telemetry target. This distinguishes a page crash from a feature crash. The exact original exception behind a user's full-page error still requires its stack; a failed RPC alone does not establish that exception.
+
+## Outdated assets and pending work
+
+[Wrapped lazy imports](../apps/web/src/lib/lazyImport.ts) retry once after 150 ms. For recognized module fetch or CSS preload errors, the client then requests fresh root HTML without cache, with a four-second deadline. A different app entry under `/assets/` on the same route allows a refresh prompt. The user decides whether to risk losing unsaved progress. A session-storage marker limits accepted reloads to once per target entry per tab.
+
+A failed check, unchanged entry, declined prompt or unavailable storage leaves the original error with the caller. The check does not cover every asset or individual [solo loader](solo-game-integration.md). Keep pending saves in the mounted session during authentication recovery. Reloading can discard queued work.
 
 ## Focused verification
 

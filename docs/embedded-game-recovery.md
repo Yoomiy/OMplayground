@@ -2,13 +2,27 @@
 
 Rocket Arena and Wobble are separate services embedded into the React app. A connection reset during iframe navigation can display a browser error document without throwing a React error. An iframe's load event also fires for failed loads, so it cannot confirm readiness ([browser behavior](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/iframe#error_and_load_event_behavior)).
 
-The parent now checks the game's configuration before mounting the frame. The shared `embeddedGameRecovery` controller bounds HTTP requests to 10 seconds, frame readiness to 25 seconds and joining to 20 seconds. The frame must send an origin/source/attempt-checked ready message and then a valid game state. Rocket keeps its canvas covered until that state arrives; Wobble retains its opaque app overlay. Startup failures remove the failed frame and offer Retry inside the game view. Navigation away cancels the attempt. Explicit retries create fresh frame/attempt IDs without reloading the page or creating a new platform room.
+The parent now checks the game's configuration before mounting the frame. The shared `embeddedGameRecovery` controller bounds HTTP requests to 10 seconds, frame readiness to 25 seconds and joining to 20 seconds. The frame must send an origin/source/attempt-checked ready message and then a valid game state. Rocket keeps its canvas covered until that state arrives; Wobble retains its opaque app overlay. After any eligible automatic fallback, remaining startup failures remove the failed frame and offer Retry inside the game view. Navigation away cancels the attempt. Explicit retries create fresh frame/attempt IDs without reloading the page or creating a new platform room.
 
 The parent sends startup, failure, recovery and operation diagnostics through the main game-server telemetry endpoint, independently of the embedded service. Logs include the game, platform session, attempt ID, service origin, stage, elapsed time, safe error code, HTTP status when available and the service response correlation ID. Tokens and reservation contents are excluded. Retry-specific deduplication keys keep separate user attempts visible while retaining ordinary telemetry noise suppression. Errors before requests reach a service can only be reported by the parent; a stopped service cannot log a request it never received.
 
 Both embedded services expose their response correlation header and log missing client assets and static response stream failures. A stream error after response headers have been sent may still reset the HTTP response; the server now records why instead of silently destroying it.
 
 Board-game voice mounts after successful room admission and unmounts on disconnect, so an initial failed room join no longer produces a secondary voice-token error. Returned room-creation database errors are also forwarded to the game server rather than appearing only as inline UI feedback.
+
+## Reading an attempt
+
+The [frame deployment rules](embedded-game-deployment.md) select a bundled app frame only for a matching release. Version skew can start directly on Railway. If the app frame misses the 25-second ready deadline, a fresh attempt checks config again and uses the service frame once. The service frame has its own deadline. Config failures, join failures and later disconnects never trigger this switch. Manual retry starts selection again.
+
+On startup failure or `Embedded game startup ready`, inspect `context.startupMs` in the [parent controller](../apps/web/src/lib/embeddedGameRecovery.ts). Values are milliseconds from attempt start. Subtract two milestones to estimate the time between them. Missing values are unknown.
+
+| Milestones | Interpretation |
+| --- | --- |
+| `config`, `mounted` | Compatible config received, then frame mounted. Compare `frameOrigin` with `serviceOrigin` and check `gameRelease` and `appAsset` when present. |
+| `loaded`, `bootstrap`, `ready` | Browser load, client bootstrap message and validated readiness are separate observations. Load can fire for an error page or after client messages. |
+| `launch`, `response`, `live` | Launch requested, HTTP response received, then valid game state received. Check response status and service admission logs before diagnosing a join failure. |
+
+A new bridge also means a new attempt ID. Match session, game, time and origin across retries. An app timeout followed by Railway success suggests recovery, but there is no explicit link yet. See [diagnostics coverage](diagnostics-coverage.md).
 
 ## Development checks
 

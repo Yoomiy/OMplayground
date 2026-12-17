@@ -126,3 +126,12 @@ Also verify token issuance links to actual join/leave records through
 Hosting/log-drain retention and authorized school-staff access apply to these
 records; the application creates no IP database copy. See `docs/LOGGING.md` for
 event fields and investigation filters.
+
+## Recovery and operational checks
+
+- **Connection.** A transient LiveKit reconnect keeps the room UI and displays reconnecting state. A terminal disconnect releases the join UI for another attempt. Test a brief interruption separately from a permanent drop, teacher removal or class end. Check actual media after signaling resumes.
+- **Visibility.** The server persists visibility and records the audit before broadcasting. The visibility response reports `delivery` as `sent` or `empty`. After an unavailable or missing-room error, [the notifier](../apps/classroom-server/src/livekitService.ts) accepts a missing room or confirms zero participants. An active room or failed lookup preserves the error. Check persisted state before retrying a failed notification. On rejoin verify the presenter and visibility.
+- **Publishing.** The publisher checks the room during track publication and before announcing the presentation. A failed attempt stops tracks and cleans up. Interrupt a publish during reconnect and verify that the audience receives the intended media after recovery.
+- **Drawing.** The game server emits `DRAWING_INITIAL_SYNC_DELAYED` or `DRAWING_RECOVERY_SYNC_DELAYED` at 15 seconds without an acknowledgement. Match the warning to a later completion or disconnect and check `delayed`. A matching late acknowledgement can still complete sync. Duplicate acknowledgements are ignored. Count one outcome per sync attempt.
+
+These are code paths to verify during rollout. See [production troubleshooting](production-troubleshooting.md) for evidence sources and correlation limits.

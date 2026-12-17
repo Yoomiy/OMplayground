@@ -6,7 +6,12 @@ Canonical product + architecture guide: **[`ARCHITECTURE.md`](../ARCHITECTURE.md
 
 | Doc | Purpose |
 |-----|---------|
-| [`solo-game-integration.md`](solo-game-integration.md) | Registering solo iframe games, choosing viewport dimensions, and checking responsive and fullscreen layouts |
+| [Production troubleshooting](production-troubleshooting.md) | Correlating reports across services and investigating slow launches and regional failures |
+| [Diagnostics coverage](diagnostics-coverage.md) | Available evidence, gaps, rollout validation and planned instrumentation |
+| [Deployment checks](deployment-checks.md) | CI gates and manual rollout checks |
+| [Embedded game deployment](embedded-game-deployment.md) | Vercel frame builds, Railway fallback and rollback |
+| [Virtual classrooms](virtual_classrooms.md) | LiveKit, presentation, reconnect and drawing behavior |
+| [`solo-game-integration.md`](solo-game-integration.md) | Registering solo games, layout, readiness and save recovery |
 | [`multiplayer-game-integration.md`](multiplayer-game-integration.md) | Agent guide for open-source multiplayer imports: runtime decisions, integration contract, pipeline, acceptance and hosting |
 | [`multiplayer-experiment-workflow.md`](multiplayer-experiment-workflow.md) | Environment-specific multiplayer labs on the Oracle dev VPS only |
 | [`Wobble app integration`](../games/wobble-rush/README.md) | Wobble runtime, local development, saved sessions, validation and rollout gates |
@@ -32,7 +37,6 @@ Canonical product + architecture guide: **[`ARCHITECTURE.md`](../ARCHITECTURE.md
 | Doc | Purpose |
 |-----|---------|
 | [`../tmp/logging_coverage_prototype.md`](../tmp/logging_coverage_prototype.md) | Historical observability design; current contributor rules are in [`LOGGING.md`](LOGGING.md) |
-| [`virtual_classrooms.md`](virtual_classrooms.md) | Virtual Classrooms Specification and Walkthrough — **implemented** |
 
 ## Agent skills (not duplicated here)
 
