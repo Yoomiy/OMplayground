@@ -22,6 +22,7 @@ export function useSoloAutoSave(
       if (!dirtyRef.current) return;
       dirtyRef.current = false;
       void save.saveState(latestRef.current).catch((err) => {
+        if (err instanceof DOMException && err.name === "AbortError") return;
         dirtyRef.current = true;
         reportTelemetry({
           level: "error",

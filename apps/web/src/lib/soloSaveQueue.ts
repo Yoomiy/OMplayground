@@ -1,0 +1,143 @@
+import type { SoloGameSave, UpsertSoloGameSaveInput } from "./soloGameSaves";
+
+type Input = UpsertSoloGameSaveInput;
+type Job = {
+  input: Input | null;
+  done: Promise<void>;
+  resolve: () => void;
+  reject: (reason: unknown) => void;
+};
+
+function job(input: Input | null): Job {
+  let resolve!: () => void;
+  let reject!: (reason: unknown) => void;
+  const done = new Promise<void>((ok, fail) => { resolve = ok; reject = fail; });
+  // Iframe callers fire and forget. Drawing callers still await the original promise.
+  void done.catch(() => {});
+  return { input, done, resolve, reject };
+}
+
+function cancelledSave() {
+  const item = job(null);
+  item.reject(new DOMException("Save cancelled", "AbortError"));
+  return item.done;
+}
+
+export function createSoloSaveQueue(options: {
+  write: (input: Input) => Promise<SoloGameSave | null>;
+  remove: () => Promise<void>;
+  recover: (rejectedToken: string) => Promise<string | undefined>;
+  saved: (row: SoloGameSave | null) => void;
+  warning: (visible: boolean) => void;
+}) {
+  const pending: Job[] = [];
+  let running = false;
+  let closed = false;
+  let token = "";
+  let rejected: string | undefined;
+  let triedRefresh = false;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let delay = 2000;
+
+  function cancel() {
+    clearTimeout(retry);
+    retry = undefined;
+    for (const item of pending.splice(0)) item.reject(new DOMException("Save cancelled", "AbortError"));
+  }
+
+  function mergeSupersededWrite() {
+    const [first, next] = pending;
+    if (first?.input && next?.input &&
+        (first.input.saveKind ?? "snapshot") === (next.input.saveKind ?? "snapshot")) {
+      pending.shift();
+      void next.done.then(first.resolve, first.reject);
+    }
+  }
+
+  function updateToken(next: string) {
+    if (closed || !next || next === token) return;
+    token = next;
+    void drain();
+  }
+
+  async function drain() {
+    if (closed || running || retry !== undefined || !pending.length || rejected === token) return;
+    running = true;
+    const current = pending[0];
+    const input = current.input;
+    const sentToken = token;
+    try {
+      let row: SoloGameSave | null = null;
+      if (input) row = await options.write(input);
+      else await options.remove();
+      if (pending[0] !== current) return;
+      triedRefresh = false;
+      rejected = undefined;
+      delay = 2000;
+      pending.shift();
+      options.saved(row);
+      current.resolve();
+      if (!pending.length) options.warning(false);
+    } catch (error) {
+      if (pending[0] !== current) return;
+      options.warning(true);
+      const { code, message, status } = (error ?? {}) as { code?: string; message?: string; status?: number };
+      if (code === "PGRST303" && /jwt expired/i.test(message ?? "")) {
+        rejected = sentToken;
+        if (token === sentToken && !triedRefresh) {
+          triedRefresh = true;
+          const next = await options.recover(sentToken).catch(() => undefined);
+          if (token === sentToken && next && !closed) token = next;
+        }
+        mergeSupersededWrite();
+      } else if (input && status === 0) {
+        mergeSupersededWrite();
+        retry = setTimeout(resume, delay);
+        delay = Math.min(delay * 2, 30000);
+      } else {
+        pending.shift();
+        current.reject(error);
+      }
+    } finally {
+      running = false;
+      void drain();
+    }
+  }
+
+  function resume() {
+    clearTimeout(retry);
+    retry = undefined;
+    void drain();
+  }
+
+  return {
+    updateToken,
+    resume,
+    save(input: Input) {
+      if (closed) return cancelledSave();
+      // Only replace queued writes of the same kind. A checkpoint is an ordering boundary.
+      const last = pending[pending.length - 1];
+      if (last?.input && (!running || last !== pending[0]) &&
+          (last.input.saveKind ?? "snapshot") === (input.saveKind ?? "snapshot")) {
+        last.input = input;
+        return last.done;
+      }
+      const item = job(input);
+      pending.push(item);
+      void drain();
+      return item.done;
+    },
+    clear() {
+      if (closed) return cancelledSave();
+      cancel();
+      const item = job(null);
+      pending.push(item);
+      void drain();
+      return item.done;
+    },
+    close() {
+      closed = true;
+      cancel();
+    }
+  };
+}

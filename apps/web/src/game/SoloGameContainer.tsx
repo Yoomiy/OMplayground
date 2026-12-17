@@ -12,6 +12,7 @@ import {
   type SoloGameSave,
   type SoloGameSaveControls
 } from "@/lib/soloGameSaves";
+import { createSoloSaveQueue } from "@/lib/soloSaveQueue";
 import { IndexedDbSoloDrawingDraftStore } from "@/lib/soloDrawingDraftStore";
 import {
   LEGACY_WASM_GAME_KEYS,
@@ -109,8 +110,14 @@ function LazySoloGame({
 
 export default function SoloGameContainer() {
   const { gameKey } = useParams<{ gameKey: string }>();
-  const navigate = useNavigate();
   const { user } = useAuth();
+  return <SoloGameSession key={JSON.stringify([user?.id, gameKey])} gameKey={gameKey} />;
+}
+
+function SoloGameSession({ gameKey }: { gameKey?: string }) {
+  const navigate = useNavigate();
+  const { user, session } = useAuth();
+  const [unsaved, setUnsaved] = useState(false);
   const hasEntry = gameKey ? Boolean(SOLO_LOADERS[gameKey]) : false;
   const [save, setSave] = useState<SoloGameSave | null>(null);
   const [loadingSave, setLoadingSave] = useState(true);
@@ -173,29 +180,51 @@ export default function SoloGameContainer() {
     }
   }, [hasStarted, gameKey]);
 
-  const saveState = useCallback(
-    async (
-      state: JsonValue,
-      options?: { stateVersion?: number; saveKind?: "snapshot" | "checkpoint" }
-    ) => {
-      if (!user?.id || !gameKey) return;
-      const next = await upsertSoloGameSave({
-        kidId: user.id,
-        gameKey,
-        state,
-        stateVersion: options?.stateVersion,
-        saveKind: options?.saveKind
-      });
-      if (next) setSave(next);
+  const queue = useMemo(() => createSoloSaveQueue({
+    write: upsertSoloGameSave,
+    remove: async () => {
+      await deleteSoloGameSave(user?.id, gameKey);
+      await drawingDraftStore?.clear();
     },
-    [gameKey, user?.id]
-  );
+    recover: async (rejectedToken) => {
+      // getSession may already have refreshed the token, including via another tab.
+      const { data } = await supabase.auth.getSession();
+      if (!data.session || data.session.user.id !== user?.id) return;
+      if (data.session.access_token !== rejectedToken) return data.session.access_token;
+      const refreshed = await supabase.auth.refreshSession();
+      const next = refreshed.data.session;
+      if (next && next.user.id === user.id) return next.access_token;
+    },
+    saved: setSave,
+    warning: setUnsaved
+  }), [drawingDraftStore, gameKey, user?.id]);
 
-  const clearSave = useCallback(async () => {
-    await deleteSoloGameSave(user?.id, gameKey);
-    await drawingDraftStore?.clear();
-    setSave(null);
-  }, [drawingDraftStore, gameKey, user?.id]);
+  useEffect(() => {
+    if (session) queue.updateToken(session.access_token);
+  }, [queue, session]);
+
+  const mountedQueue = useRef<typeof queue | null>(null);
+  useEffect(() => {
+    mountedQueue.current = queue;
+    window.addEventListener("online", queue.resume);
+    return () => {
+      window.removeEventListener("online", queue.resume);
+      mountedQueue.current = null;
+      // Allow child autosave cleanup and React StrictMode's synchronous effect replay.
+      queueMicrotask(() => {
+        if (mountedQueue.current !== queue) queue.close();
+      });
+    };
+  }, [queue]);
+
+  const saveState = useCallback(
+    (state: JsonValue, options?: { stateVersion?: number; saveKind?: "snapshot" | "checkpoint" }) => {
+      if (!user?.id || !gameKey) return Promise.resolve();
+      return queue.save({ kidId: user.id, gameKey, state, ...options });
+    },
+    [gameKey, user?.id, queue]
+  );
+  const clearSave = queue.clear;
 
   const mergeBestScores = useCallback(
     async (updates: Record<string, number>, preferLowerKeys?: string[]) => {
@@ -340,6 +369,11 @@ export default function SoloGameContainer() {
   );
   const gameContent = (
     <div ref={contentRef} className={fillViewport ? "flex h-full min-h-0 flex-col" : undefined}>
+      {unsaved && (
+        <p role="status" className="shrink-0 rounded-lg bg-amber-100 px-3 py-1 text-sm font-bold text-amber-900">
+          ההתקדמות עדיין לא נשמרה. כדאי להשאיר את המשחק פתוח ולבדוק את החיבור.
+        </p>
+      )}
       {err ? (
         <p
           className="mb-4 rounded-xl border border-amber-400/40 dark:border-amber-500/30 bg-amber-500/15 dark:bg-amber-500/10 px-4 py-3 text-sm font-bold text-amber-800 dark:text-amber-300"

@@ -122,7 +122,7 @@ export async function upsertSoloGameSave({
   stateVersion = 1,
   saveKind = "snapshot"
 }: UpsertSoloGameSaveInput) {
-  const { data, error } = await supabase
+  const { data, error, status } = await supabase
     .from("solo_game_saves")
     .upsert(
       {
@@ -136,7 +136,7 @@ export async function upsertSoloGameSave({
     )
     .select("kid_id, game_key, state, state_version, save_kind, updated_at")
     .maybeSingle();
-  if (error) throw new Error(error.message);
+  if (error) throw Object.assign(new Error(error.message), { code: error.code, status });
   return data as SoloGameSave | null;
 }
 
@@ -145,12 +145,12 @@ export async function deleteSoloGameSave(
   gameKey: string | undefined
 ) {
   if (!kidId || !gameKey) return;
-  const { error } = await supabase
+  const { error, status } = await supabase
     .from("solo_game_saves")
     .delete()
     .eq("kid_id", kidId)
     .eq("game_key", gameKey);
-  if (error) throw new Error(error.message);
+  if (error) throw Object.assign(new Error(error.message), { code: error.code, status });
 }
 
 export async function mergeBestScores(
