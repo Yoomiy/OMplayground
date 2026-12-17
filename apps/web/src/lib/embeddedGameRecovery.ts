@@ -34,6 +34,7 @@ export function createEmbeddedRecovery(options: {
   const began = Date.now();
   const appAsset = appEntryAsset();
   const milestones: Record<string, number> = {};
+  let frameOrigin: string | undefined;
   let gameRelease: string | undefined;
   const mark = (name: "config" | "mounted" | "loaded" | "bootstrap" | "ready" | "launch" | "response" | "live") => {
     if (!failed && !settled && !options.signal.aborted)
@@ -60,6 +61,7 @@ export function createEmbeddedRecovery(options: {
           attemptId: options.attemptId,
           serviceOrigin: new URL(options.origin).origin,
           ...(appAsset ? { appAsset } : {}),
+          ...(frameOrigin ? { frameOrigin } : {}),
           ...(gameRelease ? { gameRelease } : {}),
           ...(!settled && (code || stage === "live") ? { startupMs: { ...milestones } } : {}),
           elapsedMs: Date.now() - began,
@@ -114,6 +116,7 @@ export function createEmbeddedRecovery(options: {
   emit("info", "Embedded game startup started");
   return {
     mark,
+    frameOrigin(origin: string) { frameOrigin = new URL(origin).origin; },
     async prepare(validate: (value: unknown) => boolean): Promise<unknown> {
       try {
         const response = await request(`/api/${options.game}/config`, { cache: "no-store" });

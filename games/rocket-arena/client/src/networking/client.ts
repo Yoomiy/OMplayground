@@ -67,10 +67,15 @@ export class RoomConnectionManager {
   }
 }
 
+// Set by the web build. Standalone Railway clients continue to use their own origin.
+export function rocketOrigin(): string {
+  return document.querySelector<HTMLMetaElement>('meta[name="game-service"]')?.content ?? window.location.origin;
+}
+
 let manager: RoomConnectionManager | null = null;
 function getConnectionManager(): RoomConnectionManager {
   if (!manager) {
-    const { protocol, host } = window.location;
+    const { protocol, host } = new URL(rocketOrigin());
     manager = new RoomConnectionManager(new Client(`${protocol === 'https:' ? 'wss' : 'ws'}://${host}`), room => {
       if (import.meta.env.VITE_ROCKET_TEST_HOOKS === '1') (window as DebugWindow).__rocketRoom = room;
     });

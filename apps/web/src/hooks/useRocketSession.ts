@@ -1,3 +1,4 @@
+import { gameFrameUrl } from "@/lib/gameFrame";
 import { useEmbeddedFrameDiagnostics } from "./useEmbeddedFrameDiagnostics";
 import {
   createEmbeddedRecovery,
@@ -18,7 +19,8 @@ import {
 
 export function useRocketSession(sessionId: string, backHref: string) {
   const frame = useRef<HTMLIFrameElement>(null);
-  const [mountedAttempt, setMountedAttempt] = useState<string | null>(null);
+  const [mounted, setMounted] = useState<{ id: string; url: URL } | null>(null);
+  const mountedAttempt = mounted?.id;
   const [startupState, setStartupState] = useState<{
     attempt: string;
     stage: EmbeddedStage;
@@ -48,8 +50,8 @@ export function useRocketSession(sessionId: string, backHref: string) {
   }, []);
   const bridgeId = useMemo(() => crypto.randomUUID(), [sessionId, retry]);
   const src = useMemo(() => {
-    if (!service.url || mountedAttempt !== bridgeId) return undefined;
-    const url = new URL("/", service.url);
+    if (mounted?.id !== bridgeId) return undefined;
+    const url = new URL(mounted.url);
     url.search = new URLSearchParams({
       embed: "1",
       lang: "he",
@@ -58,7 +60,7 @@ export function useRocketSession(sessionId: string, backHref: string) {
       sessionId,
     }).toString();
     return url.href;
-  }, [service.url, bridgeId, sessionId, mountedAttempt]);
+  }, [mounted, bridgeId, sessionId]);
 
   const diagnostics = useEmbeddedFrameDiagnostics(frame, src);
   useEffect(() => {
@@ -75,6 +77,7 @@ export function useRocketSession(sessionId: string, backHref: string) {
     setView(null);
     setError(null);
     setStatus("טוען משחק…");
+    let frameOrigin = service.url;
     const startup = createEmbeddedRecovery({
       game: "rocket",
       origin: service.url,
@@ -85,7 +88,7 @@ export function useRocketSession(sessionId: string, backHref: string) {
       onFailure: (code) => {
         terminal = true;
         clearTimeout(retryTimer);
-        setMountedAttempt(null);
+        setMounted(null);
         setError(rocketError(code));
         setStatus("");
         abort.abort();
@@ -102,7 +105,7 @@ export function useRocketSession(sessionId: string, backHref: string) {
             bridgeId,
             ...message,
           },
-          service.url!,
+          frameOrigin,
         );
     };
 
@@ -180,7 +183,7 @@ export function useRocketSession(sessionId: string, backHref: string) {
         cancelled ||
         startup.failed ||
         event.source !== frame.current?.contentWindow ||
-        event.origin !== service.url
+        event.origin !== frameOrigin
       )
         return;
       const message = event.data;
@@ -280,7 +283,10 @@ export function useRocketSession(sessionId: string, backHref: string) {
     window.addEventListener("message", receive);
     void startup.prepare(isRocketServiceCompatible).then((settings) => {
       if (settings && !cancelled && !terminal) {
-        setMountedAttempt(bridgeId);
+        const url = gameFrameUrl("rocket", service.url!, window.location.origin, settings, import.meta.env.VITE_ROCKET_FRAME_RELEASE);
+        frameOrigin = url.origin;
+        startup.frameOrigin(frameOrigin);
+        setMounted({ id: bridgeId, url });
       }
     });
     return () => {
@@ -294,7 +300,7 @@ export function useRocketSession(sessionId: string, backHref: string) {
   }, [sessionId, invitationCode, participation, service.url, bridgeId, navigate, backHref]);
 
   const control = (action: string, fields: Record<string, unknown> = {}) => {
-    if (service.url)
+    if (mounted?.id === bridgeId)
       frame.current?.contentWindow?.postMessage(
         {
           source: "playground-app",
@@ -305,7 +311,7 @@ export function useRocketSession(sessionId: string, backHref: string) {
           requestId: view?.rematch?.id,
           ...fields,
         },
-        service.url,
+        mounted.url.origin,
       );
   };
   const copyInvite = async () => {

@@ -19,7 +19,9 @@ async function boot(): Promise<void> {
     bridgeId.length > 80
   )
     throw new Error("Invalid app frame")
-  const response = await fetch("/api/wobble/config", { cache: "no-store" })
+  const serviceOrigin =
+    document.querySelector<HTMLMetaElement>('meta[name="game-service"]')?.content ?? location.origin
+  const response = await fetch(new URL("/api/wobble/config", serviceOrigin), { cache: "no-store" })
   const config = (await response.json()) as {
     version: number
     release: string
@@ -49,7 +51,7 @@ async function boot(): Promise<void> {
   post("bootstrap")
   const game = new Game(root, {
     createSession(callbacks) {
-      link = new AppSessionLink(callbacks, sessionId, {
+      link = new AppSessionLink(callbacks, sessionId, serviceOrigin, {
         view(view) {
           launching = false
           game.setPlatformView(view)

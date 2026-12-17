@@ -12,6 +12,7 @@ export class AppSessionLink implements SessionTransport {
   constructor(
     private readonly events: SessionEvents,
     private readonly sessionId: string,
+    private readonly serviceOrigin: string,
     private readonly callbacks: {
       view(view: WobbleView): void
       error(code: string): void
@@ -61,7 +62,7 @@ export class AppSessionLink implements SessionTransport {
       },
       () => performance.now(),
       {
-        path: `/app-ws/${this.sessionId}`,
+        path: new URL(`/app-ws/${this.sessionId}`, this.serviceOrigin).href,
         receive: (value) => {
           if (
             !value ||

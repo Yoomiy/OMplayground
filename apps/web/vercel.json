@@ -3,6 +3,21 @@
   "installCommand": "npm --prefix ../.. ci --include=dev",
   "buildCommand": "npm --prefix ../.. run build:staging:web",
   "outputDirectory": "dist",
+  "headers": [
+    {
+      "source": "/games/:game(rocket|wobble)/:release/:path*",
+      "headers": [
+        { "key": "Content-Security-Policy", "value": "frame-ancestors 'self'" },
+        { "key": "Referrer-Policy", "value": "no-referrer" }
+      ]
+    },
+    {
+      "source": "/games/:game(rocket|wobble)/:release/assets/:path*",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
+      ]
+    }
+  ],
   "rewrites": [
     {
       "source": "/((?!stockfish/|assets/|.*\\.[a-z0-9]+$).*)",

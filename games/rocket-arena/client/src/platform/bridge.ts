@@ -1,5 +1,5 @@
 import { mountRocketClient, type RocketClient } from '../client.js';
-import { getRoom } from '../networking/client.js';
+import { getRoom, rocketOrigin } from '../networking/client.js';
 import type { PlatformReservation } from './protocol.js';
 
 /** Only a configured app origin and the embedding parent may launch/control. */
@@ -10,7 +10,7 @@ export async function startEmbeddedClient(app: HTMLElement): Promise<void> {
   const sessionId = params.get('sessionId');
   if (window.parent === window || !parentOrigin || !bridgeId || bridgeId.length > 80
     || !sessionId || !/^[0-9a-f-]{36}$/i.test(sessionId)) throw new Error('Invalid app frame');
-  const response = await fetch('/api/rocket/config', { cache: 'no-store' });
+  const response = await fetch(new URL('/api/rocket/config', rocketOrigin()), { cache: 'no-store' });
   const config = await response.json() as { protocol?: number; appOrigins?: unknown[] };
   if (!response.ok || config.protocol !== 1 || !config.appOrigins?.includes(parentOrigin)) throw new Error('App origin is not allowed');
   let client: RocketClient | null = null;

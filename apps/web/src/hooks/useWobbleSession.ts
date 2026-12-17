@@ -1,3 +1,4 @@
+import { gameFrameUrl } from "@/lib/gameFrame";
 import { useEmbeddedFrameDiagnostics } from "./useEmbeddedFrameDiagnostics";
 import {
   createEmbeddedRecovery,
@@ -31,7 +32,8 @@ const terminalCodes = new Set([
 
 export function useWobbleSession(sessionId: string, backHref: string) {
   const frame = useRef<HTMLIFrameElement>(null);
-  const [mountedAttempt, setMountedAttempt] = useState<string | null>(null);
+  const [mounted, setMounted] = useState<{ id: string; url: URL } | null>(null);
+  const mountedAttempt = mounted?.id;
   const [startupState, setStartupState] = useState<{
     attempt: string;
     stage: EmbeddedStage;
@@ -64,15 +66,15 @@ export function useWobbleSession(sessionId: string, backHref: string) {
   }, []);
   const bridgeId = useMemo(() => crypto.randomUUID(), [sessionId, retry]);
   const src = useMemo(() => {
-    if (!service.url || mountedAttempt !== bridgeId) return undefined;
-    const url = new URL("/", service.url);
+    if (mounted?.id !== bridgeId) return undefined;
+    const url = new URL(mounted.url);
     url.search = new URLSearchParams({
       parentOrigin: window.location.origin,
       bridgeId,
       sessionId,
     }).toString();
     return url.href;
-  }, [service.url, bridgeId, sessionId, mountedAttempt]);
+  }, [mounted, bridgeId, sessionId]);
 
   const diagnostics = useEmbeddedFrameDiagnostics(frame, src);
   useEffect(() => {
@@ -90,6 +92,7 @@ export function useWobbleSession(sessionId: string, backHref: string) {
     setEnded(false);
     setError(null);
     setStatus("טוען משחק…");
+    let frameOrigin = service.url;
     const startup = createEmbeddedRecovery({
       game: "wobble",
       origin: service.url,
@@ -100,7 +103,7 @@ export function useWobbleSession(sessionId: string, backHref: string) {
       onFailure: (code) => {
         terminal = true;
         clearTimeout(retryTimer);
-        setMountedAttempt(null);
+        setMounted(null);
         setError(wobbleError(code));
         setStatus("");
         abort.abort();
@@ -142,7 +145,7 @@ export function useWobbleSession(sessionId: string, backHref: string) {
             sessionId,
             ...message,
           },
-          service.url!,
+          frameOrigin,
         );
     };
 
@@ -225,7 +228,7 @@ export function useWobbleSession(sessionId: string, backHref: string) {
         startup.failed ||
         terminal ||
         event.source !== frame.current?.contentWindow ||
-        event.origin !== service.url
+        event.origin !== frameOrigin
       )
         return;
       const message = event.data;
@@ -293,7 +296,10 @@ export function useWobbleSession(sessionId: string, backHref: string) {
     void startup.prepare(isWobbleConfig).then((settings) => {
       if (settings && !cancelled && !terminal) {
         if (isWobbleConfig(settings)) setConfig(settings);
-        setMountedAttempt(bridgeId);
+        const url = gameFrameUrl("wobble", service.url!, window.location.origin, settings, import.meta.env.VITE_WOBBLE_FRAME_RELEASE);
+        frameOrigin = url.origin;
+        startup.frameOrigin(frameOrigin);
+        setMounted({ id: bridgeId, url });
       }
     });
     return () => {
@@ -309,13 +315,13 @@ export function useWobbleSession(sessionId: string, backHref: string) {
 
   const post = useCallback(
     (message: Record<string, unknown>) => {
-      if (service.url && readyBridge.current === bridgeId)
+      if (mounted?.id === bridgeId && readyBridge.current === bridgeId)
         frame.current?.contentWindow?.postMessage(
           { source: "playground-app", version: 1, bridgeId, sessionId, ...message },
-          service.url,
+          mounted.url.origin,
         );
     },
-    [service.url, bridgeId, sessionId],
+    [mounted, bridgeId, sessionId],
   );
   const control = (control: WobbleControl) => post({ kind: "control", control });
   const copyInvite = async () => {

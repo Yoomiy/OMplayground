@@ -1,5 +1,7 @@
 # Deployment and operations
 
+The Vercel web build serves the matching iframe on the app origin. Railway still serves the fallback client and all backend traffic. See [embedded game deployment](../../docs/embedded-game-deployment.md) for release matching and rollback.
+
 ## Dedicated Railway service
 
 Use the repository root as build context and

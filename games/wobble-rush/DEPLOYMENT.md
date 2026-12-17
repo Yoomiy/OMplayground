@@ -1,5 +1,7 @@
 # Wobble service deployment
 
+The Vercel web build serves the matching iframe on the app origin. Railway still serves the fallback client and all backend traffic. See [embedded game deployment](../../docs/embedded-game-deployment.md) for release matching and rollback.
+
 Wobble uses the same separate game-service pattern as Rocket Arena. The React app hosts configuration and results; this Node service serves its matching iframe assets and authoritative rooms. Build and ship the server and browser bundle together.
 
 ## Build and run
