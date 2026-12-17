@@ -22,7 +22,9 @@ On startup failure or `Embedded game startup ready`, inspect `context.startupMs`
 | `loaded`, `bootstrap`, `ready` | Browser load, client bootstrap message and validated readiness are separate observations. Load can fire for an error page or after client messages. |
 | `launch`, `response`, `live` | Launch requested, HTTP response received, then valid game state received. Check response status and service admission logs before diagnosing a join failure. |
 
-A new bridge also means a new attempt ID. Match session, game, time and origin across retries. An app timeout followed by Railway success suggests recovery, but there is no explicit link yet. See [diagnostics coverage](diagnostics-coverage.md).
+A new bridge also means a new attempt ID. The automatic backup carries `context.fallbackOf` equal to the original attempt ID, including on failure. Match it to a live outcome to count a rescue. Direct selection during release skew and manual retry omit this field. Look for `STARTUP_EXITED` on an observed departure before startup settles.
+
+On frame failure check `failedAsset` and `assetStatus` for the first same-origin script, stylesheet or game data file with an HTTP error visible via Resource Timing. This is supporting evidence. Cross-origin frames and requests without an observable HTTP error can leave both fields empty. See [diagnostics coverage](diagnostics-coverage.md).
 
 ## Development checks
 

@@ -61,3 +61,15 @@ it("preserves the original error on decline, blocked storage or network failure"
   await expect(lazyImportWithRetry(load, 0)).rejects.toBe(failure);
   expect(reload).not.toHaveBeenCalled();
 });
+
+it("does not retry or prompt after leaving the game", async () => {
+  const { fetch, confirm } = browser();
+  const abort = new AbortController();
+  const loader = vi.fn(load);
+  const result = lazyImportWithRetry(loader, 1, { signal: abort.signal });
+  abort.abort();
+  await expect(result).rejects.toBe(failure);
+  expect(loader).toHaveBeenCalledTimes(1);
+  expect(fetch).not.toHaveBeenCalled();
+  expect(confirm).not.toHaveBeenCalled();
+});

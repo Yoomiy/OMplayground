@@ -32,7 +32,7 @@ Boundary telemetry records `context.scope` plus the current route and component 
 
 [Wrapped lazy imports](../apps/web/src/lib/lazyImport.ts) retry once after 150 ms. For recognized module fetch or CSS preload errors, the client then requests fresh root HTML without cache, with a four-second deadline. A different app entry under `/assets/` on the same route allows a refresh prompt. The user decides whether to risk losing unsaved progress. A session-storage marker limits accepted reloads to once per target entry per tab.
 
-A failed check, unchanged entry, declined prompt or unavailable storage leaves the original error with the caller. The check does not cover every asset or individual [solo loader](solo-game-integration.md). Keep pending saves in the mounted session during authentication recovery. Reloading can discard queued work.
+A failed check, unchanged entry, declined prompt or unavailable storage leaves the original error with the caller. The check covers [solo module imports](solo-game-integration.md) but does not recover arbitrary iframe or engine files. Keep pending saves in the mounted session during authentication recovery. Reloading can discard queued work.
 
 ## Focused verification
 

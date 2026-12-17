@@ -1,4 +1,4 @@
-import { appAsset, appEntryAsset } from "./appAsset";
+import { chunkErrorContext } from "./appAsset";
 import { supabase } from "@/lib/supabase";
 import { getClassroomServerUrl } from "@/lib/classroomServerUrl";
 import { getCorrelationId } from "@/utils/correlation";
@@ -190,11 +190,13 @@ export function installGlobalTelemetry(): void {
 
   window.addEventListener("unhandledrejection", (event) => {
     const reason = event.reason;
-    if (reason instanceof Error && reason.message.startsWith("Failed to fetch dynamically imported module:")) {
+    const chunk = chunkErrorContext(reason);
+    if (chunk) {
       reportTelemetry({
         level: "error",
-        message: "Failed to fetch dynamically imported module",
-        context: { appArea: "global", appAsset: appEntryAsset(), failedAsset: appAsset(reason.message) }
+        message: "Failed to load application chunk",
+        dedupeKey: chunk.failedAsset,
+        context: { appArea: "global", ...chunk }
       });
       return;
     }

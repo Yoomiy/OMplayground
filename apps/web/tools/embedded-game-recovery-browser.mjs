@@ -1,5 +1,6 @@
 // Targeted network/iframe failures; no real matchmaking or gameplay services.
 import { createServer } from "vite";
+import { createServer as createHttpServer } from "node:http";
 import { chromium } from "../../../games/wobble-rush/node_modules/@playwright/test/index.mjs";
 import assert from "node:assert/strict";
 const port = 19035,
@@ -77,7 +78,9 @@ createRoot(document.getElementById('root')).render(<BrowserRouter><AuthProvider>
 process.chdir(new URL("../", import.meta.url).pathname);
 process.env.VITE_SUPABASE_URL = origin;
 process.env.VITE_SUPABASE_PUBLISHABLE_KEY = "fixture";
-process.env.VITE_ROCKET_SERVICE_URL = origin;
+const rocketOrigin = "http://127.0.0.1:19037";
+process.env.VITE_ROCKET_SERVICE_URL = rocketOrigin;
+process.env.VITE_ROCKET_FRAME_RELEASE = "fixture";
 process.env.VITE_WOBBLE_SERVICE_URL = origin;
 process.env.VITE_GAME_SERVER_URL = origin;
 const server = await createServer({
@@ -105,6 +108,15 @@ const server = await createServer({
             for await (const chunk of req) body += chunk;
             logs.push(...JSON.parse(body).logs);
             res.end("{}");
+            return;
+          }
+          if (url.pathname === "/games/rocket/fixture/index.html") {
+            res.setHeader("Content-Type", "text/html");
+            res.end('<script src="/games/rocket/fixture/missing.js?ticket=private"></script>');
+            return;
+          }
+          if (url.pathname === "/games/rocket/fixture/missing.js") {
+            res.writeHead(404).end();
             return;
           }
           if (url.pathname.endsWith("/config")) {
@@ -148,9 +160,17 @@ const server = await createServer({
     },
   ],
 });
+// Separate app and service origins so a bundled frame can fall back to the service.
+const service = createHttpServer((req, res) => {
+  res.setHeader("Access-Control-Allow-Origin", origin);
+  res.setHeader("Access-Control-Allow-Headers", "authorization,content-type");
+  if (req.method === "OPTIONS") return res.writeHead(204).end();
+  server.middlewares(req, res);
+});
 let browser;
 try {
   await server.listen();
+  await new Promise(resolve => service.listen(19037, "127.0.0.1", resolve));
   browser = await chromium.launch({
     executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE,
     headless: true,
@@ -174,11 +194,23 @@ try {
   const attempts = logs.filter((log) => log.message === "Embedded game startup failed");
   assert.equal(new Set(attempts.map((log) => log.context.attemptId)).size, 2);
   mode = "reset";
-  await page.clock.install();
+  // Keep native performance entries in the iframe. Playwright clock replaces
+  // Resource Timing, so only control the parent readiness deadline.
+  await page.evaluate(() => {
+    const schedule = window.setTimeout.bind(window);
+    window.setTimeout = (fn, ms, ...args) => {
+      const timer = schedule(fn, ms, ...args);
+      if (ms === 25_000) window.expireFrame = () => {
+        clearTimeout(timer);
+        fn(...args);
+      };
+      return timer;
+    };
+  });
   await page.getByRole("button", { name: "ניסיון נוסף", exact: true }).click();
   await page.locator("iframe").waitFor({ state: "attached" });
   await page.getByRole("status", { name: "טעינת רוקט ארנה" }).waitFor();
-  await page.clock.fastForward(25_050);
+  await page.evaluate(() => window.expireFrame());
   await page.getByRole("alert").filter({ hasText: "לא הצלחנו לטעון את המשחק" }).waitFor();
   assert.equal(await page.locator("iframe").count(), 0);
   assert.equal(launches, 0);
@@ -189,8 +221,21 @@ try {
     ),
   );
   mode = "healthy";
+  rocketConfig.release = "fixture";
+  const missing = page.waitForResponse(response => response.url().includes("/missing.js"));
   await page.getByRole("button", { name: "ניסיון נוסף", exact: true }).click();
+  await missing;
+  await page.waitForFunction(() => document.querySelector("iframe")?.contentDocument?.readyState === "complete");
+  await page.evaluate(() => window.expireFrame());
   await page.getByRole("status", { name: "טעינת רוקט ארנה" }).waitFor({ state: "hidden" });
+  await page.evaluate(() => window.fixture.flush());
+  const primary = logs.find(log => log.context?.failedAsset === "missing.js")?.context;
+  assert.equal(primary?.assetStatus, 404);
+  assert.equal(primary.frameOrigin, origin);
+  assert.ok(!JSON.stringify(logs).includes("ticket=private"));
+  const backup = logs.find(log => log.message === "Embedded game startup ready")?.context;
+  assert.equal(backup?.fallbackOf, primary.attemptId);
+  assert.equal(backup.frameOrigin, rocketOrigin);
   assert.equal(launches, 1);
   assert.equal(await page.locator("iframe").count(), 1);
   mode = "config-fail";
@@ -200,7 +245,7 @@ try {
   mode = "reset";
   await page.getByRole("button", { name: "ניסיון נוסף", exact: true }).click();
   await page.locator("iframe").waitFor({ state: "attached" });
-  await page.clock.fastForward(25_050);
+  await page.evaluate(() => window.expireFrame());
   await page.getByRole("alert").filter({ hasText: "לא הצלחנו לטעון את המשחק" }).waitFor();
   assert.equal(await page.locator("iframe").count(), 0);
   await page.evaluate(() => window.fixture.flush());
@@ -217,5 +262,6 @@ try {
   );
 } finally {
   await browser?.close();
+  service.close();
   await server.close();
 }

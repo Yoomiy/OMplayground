@@ -1,6 +1,6 @@
 const STORAGE_KEY = "playground_correlation_id";
 
-function randomId(): string {
+export function createCorrelationId(): string {
   if (typeof crypto !== "undefined" && crypto.randomUUID) {
     return `c-${crypto.randomUUID()}`;
   }
@@ -8,16 +8,16 @@ function randomId(): string {
 }
 
 export function getCorrelationId(): string {
-  if (typeof sessionStorage === "undefined") return randomId();
+  if (typeof sessionStorage === "undefined") return createCorrelationId();
   const existing = sessionStorage.getItem(STORAGE_KEY);
   if (existing) return existing;
-  const id = randomId();
+  const id = createCorrelationId();
   sessionStorage.setItem(STORAGE_KEY, id);
   return id;
 }
 
 export function resetCorrelationId(): string {
-  const id = randomId();
+  const id = createCorrelationId();
   if (typeof sessionStorage !== "undefined") {
     sessionStorage.setItem(STORAGE_KEY, id);
   }

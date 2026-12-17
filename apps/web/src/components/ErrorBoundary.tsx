@@ -1,3 +1,4 @@
+import { chunkErrorContext } from "@/utils/appAsset";
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { reportTelemetry } from "@/utils/telemetry";
 
@@ -35,14 +36,16 @@ export class ErrorBoundary extends Component<Props, State> {
   };
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
+    const chunk = chunkErrorContext(error);
     reportTelemetry({
       level: "error",
-      message: error.message,
-      stack: error.stack,
+      message: chunk ? "Failed to load application chunk" : error.message,
+      dedupeKey: chunk?.failedAsset,
+      stack: chunk ? undefined : error.stack,
       context: {
         appArea: "react-boundary",
         scope: this.props.scope ?? "app",
-        componentStack: info.componentStack?.slice(0, 2000),
+        ...(chunk ?? { componentStack: info.componentStack?.slice(0, 2000) }),
       },
     });
   }

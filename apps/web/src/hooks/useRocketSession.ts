@@ -86,6 +86,8 @@ export function useRocketSession(sessionId: string, backHref: string) {
       origin: service.url,
       sessionId,
       attemptId: bridgeId,
+      fallbackOf: forceServiceFrame ? primaryId : undefined,
+      frame: () => frame.current,
       signal: abort.signal,
       onStage: (stage) => setStartupState({ attempt: bridgeId, stage }),
       onFailure: (code) => {
@@ -299,6 +301,7 @@ export function useRocketSession(sessionId: string, backHref: string) {
     });
     return () => {
       cancelled = true;
+      startup.exit();
       abort.abort();
       clearTimeout(retryTimer);
       startup.stop();

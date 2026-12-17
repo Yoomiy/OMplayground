@@ -118,3 +118,29 @@ it("emits a single timing summary on success with first observations only", asyn
   expect(context?.startupMs).toEqual({ config: 0, mounted: 0, bootstrap: 0, ready: 0, launch: 10, response: 10, live: 20 });
   expect(JSON.stringify(context)).not.toContain("private");
 });
+
+it("ties a successful service fallback to the timed-out app frame", () => {
+  const recovery = createEmbeddedRecovery({
+    game: "wobble", sessionId: "room", origin: "https://game.example",
+    attemptId: "second", fallbackOf: "first", signal: new AbortController().signal,
+    onStage: vi.fn(), onFailure: vi.fn(),
+  });
+  recovery.frameOrigin("https://game.example");
+  recovery.live();
+  recovery.exit();
+  const entries = vi.mocked(reportTelemetry).mock.calls;
+  expect(entries).toHaveLength(2);
+  for (const [entry] of entries) expect(entry.context).toMatchObject({ attemptId: "second", fallbackOf: "first" });
+});
+
+it("records an unfinished attempt once with its last milestones", () => {
+  const { recovery, abort } = fixture();
+  recovery.mark("mounted");
+  recovery.exit();
+  recovery.exit();
+  abort.abort();
+  expect(reportTelemetry).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(reportTelemetry).mock.calls.at(-1)?.[0].context).toMatchObject({
+    code: "STARTUP_EXITED", startupMs: { mounted: expect.any(Number) },
+  });
+});

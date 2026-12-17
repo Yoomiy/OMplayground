@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { KidDesktopShell, desktopPanelClass } from "@/components/KidDesktopShell";
 import { useAuth } from "@/hooks/useAuth";
@@ -22,6 +22,8 @@ import {
   type LegacyWasmTeardownResult
 } from "@/game/legacyWasmTeardown";
 import { reportCaughtError, reportTelemetry } from "@/utils/telemetry";
+import { lazyImportWithRetry } from "@/lib/lazyImport";
+import { createSoloStartup, type SoloStartup } from "@/lib/soloStartup";
 import "./soloGameViewport.css";
 
 type SoloGameComponent = (props: { save: SoloGameSaveControls }) => ReactNode;
@@ -74,30 +76,57 @@ const SOLO_LOADERS: Record<string, () => Promise<{ default: SoloGameComponent }>
     import("@/games-solo/PacmanCanvasSolo").then((m) => ({ default: m.PacmanCanvasSolo }))
 };
 
+function startupMode(key: string) {
+  if (LEGACY_WASM_GAME_KEYS.has(key)) return "godot";
+  if (key === "alges-escapade" || key === "hexgl") return "document";
+  return IFRAME_SOLO_GAME_KEYS.has(key) ? "bridge" : "native";
+}
+
+function LoadRetry({ retry }: { retry: () => void }) {
+  return (
+    <div role="alert" className="p-5 text-center font-bold">
+      <p>לא הצלחנו לטעון את המשחק.</p>
+      <button type="button" onClick={retry} className="mt-3 rounded-xl bg-indigo-600 px-4 py-2 text-white">
+        נסו שוב
+      </button>
+    </div>
+  );
+}
+
 function LazySoloGame({
-  gameKey,
-  save,
-  fillViewport
+  startup, retry, save, fillViewport, root
 }: {
-  gameKey: string;
+  startup: SoloStartup;
+  retry: () => void;
   save: SoloGameSaveControls;
   fillViewport: boolean;
+  root: { readonly current: HTMLDivElement | null };
 }) {
   const [Game, setGame] = useState<SoloGameComponent | null>(null);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    let cancelled = false;
-    setGame(null);
-    const loader = SOLO_LOADERS[gameKey];
-    if (!loader) return;
-    void loader().then((mod) => {
-      if (!cancelled) setGame(() => mod.default);
+    const abort = new AbortController();
+    startup.loading();
+    void lazyImportWithRetry(SOLO_LOADERS[startup.game], 1, {
+      signal: abort.signal, onRetry: startup.retried
+    }).then((mod) => {
+      if (abort.signal.aborted) return;
+      startup.imported();
+      setGame(() => mod.default);
+    }, (error) => {
+      if (abort.signal.aborted) return;
+      startup.importFailed(error);
+      setFailed(true);
     });
-    return () => {
-      cancelled = true;
-    };
-  }, [gameKey]);
+    return () => abort.abort();
+  }, [startup]);
 
+  useLayoutEffect(() => {
+    if (Game) return startup.mounted(root.current?.querySelector("iframe") ?? null);
+  }, [Game, startup, root]);
+
+  if (failed) return <LoadRetry retry={retry} />;
   if (!Game) {
     return (
       <div className={`flex items-center justify-center text-sm font-medium text-slate-500 dark:text-white/40 ${fillViewport ? "flex-1" : "min-h-[320px]"}`}>
@@ -118,7 +147,11 @@ function SoloGameSession({ gameKey }: { gameKey?: string }) {
   const navigate = useNavigate();
   const { user, session } = useAuth();
   const [unsaved, setUnsaved] = useState(false);
-  const hasEntry = gameKey ? Boolean(SOLO_LOADERS[gameKey]) : false;
+  const hasEntry = !!gameKey && Object.hasOwn(SOLO_LOADERS, gameKey);
+  const key = hasEntry ? gameKey : "unknown";
+  const [lookup, setLookup] = useState(() => createSoloStartup(key, startupMode(key)));
+  const [startup, setStartup] = useState(lookup);
+  const [lookupFailed, setLookupFailed] = useState(false);
   const [save, setSave] = useState<SoloGameSave | null>(null);
   const [loadingSave, setLoadingSave] = useState(true);
   const [useSavedState, setUseSavedState] = useState(false);
@@ -136,7 +169,22 @@ function SoloGameSession({ gameKey }: { gameKey?: string }) {
   );
 
   useEffect(() => {
+    if (!hasEntry) return;
+    const root = contentRef.current;
+    const hide = (event: PageTransitionEvent) => {
+      if (!event.persisted) startup.exit();
+    };
+    window.addEventListener("pagehide", hide, true);
+    return () => {
+      window.removeEventListener("pagehide", hide, true);
+      // StrictMode replays effects while the same root is still attached.
+      if (!root?.isConnected) startup.exit();
+    };
+  }, [startup, hasEntry]);
+
+  useEffect(() => {
     let cancelled = false;
+    if (hasEntry) lookup.lookup();
     setLoadingSave(true);
     setUseSavedState(false);
     setHasStarted(false);
@@ -145,13 +193,17 @@ function SoloGameSession({ gameKey }: { gameKey?: string }) {
     void getSoloGameSave(user?.id, gameKey)
       .then((row) => {
         if (!cancelled) {
+          if (hasEntry) lookup.saved(Boolean(row));
           setSave(row);
           setHasStarted(!row);
         }
       })
       .catch((error: Error) => {
         if (!cancelled) {
-          setErr(error.message);
+          if (hasEntry) {
+            lookup.saveFailed();
+            setLookupFailed(true);
+          } else setErr(error.message);
           setSave(null);
         }
       })
@@ -161,7 +213,7 @@ function SoloGameSession({ gameKey }: { gameKey?: string }) {
     return () => {
       cancelled = true;
     };
-  }, [gameKey, user?.id]);
+  }, [gameKey, user?.id, lookup, hasEntry]);
 
   useEffect(() => {
     if (hasStarted && gameKey) {
@@ -367,6 +419,16 @@ function SoloGameSession({ gameKey }: { gameKey?: string }) {
       חזרה הביתה
     </button>
   );
+  const lazyGame = (
+    <LazySoloGame
+      key={startup.attemptId}
+      root={contentRef}
+      startup={startup}
+      retry={() => setStartup(createSoloStartup(key, startup.mode, startup.attemptId))}
+      save={saveControls}
+      fillViewport={isIframeGame}
+    />
+  );
   const gameContent = (
     <div ref={contentRef} className={fillViewport ? "flex h-full min-h-0 flex-col" : undefined}>
       {unsaved && (
@@ -386,6 +448,14 @@ function SoloGameSession({ gameKey }: { gameKey?: string }) {
         <p className={desktopPanelClass("px-4 py-3 text-sm font-bold text-slate-600 dark:text-white/50")}>
           טוען שמירה…
         </p>
+      ) : lookupFailed ? (
+        <LoadRetry retry={() => {
+          const next = createSoloStartup(key, lookup.mode, lookup.attemptId);
+          setLookup(next);
+          setStartup(next);
+          setLoadingSave(true);
+          setLookupFailed(false);
+        }} />
       ) : save && !hasStarted ? (
         <section className="mx-auto mt-20 flex max-w-md flex-col gap-4 rounded-2xl border border-amber-300 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/10 p-5 text-right shadow-xl dark:shadow-[0_8px_32px_rgba(0,0,0,0.5)] backdrop-blur-md">
           <div className="space-y-1">
@@ -417,11 +487,11 @@ function SoloGameSession({ gameKey }: { gameKey?: string }) {
         </section>
       ) : hasEntry && gameKey ? (
         isIframeGame ? (
-          <LazySoloGame gameKey={gameKey} save={saveControls} fillViewport />
+          lazyGame
         ) : (
           <section className={desktopPanelClass("min-h-[620px] p-4")}>
             <div className="mx-auto max-w-6xl">
-              <LazySoloGame gameKey={gameKey} save={saveControls} fillViewport={false} />
+              {lazyGame}
             </div>
           </section>
         )

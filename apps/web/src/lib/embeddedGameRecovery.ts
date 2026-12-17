@@ -1,3 +1,4 @@
+import { failedFrameAsset } from "./startupAssets";
 import { appEntryAsset } from "@/utils/appAsset";
 import { reportTelemetry } from "@/utils/telemetry";
 
@@ -22,12 +23,15 @@ export function createEmbeddedRecovery(options: {
   origin: string;
   sessionId: string;
   attemptId: string;
+  fallbackOf?: string;
+  frame?: () => HTMLIFrameElement | null;
   signal: AbortSignal;
   onStage(stage: EmbeddedStage): void;
   onFailure(code: string): void;
 }) {
   let stage: EmbeddedStage = "service";
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let exited = false;
   let failed = false;
   let settled = false;
   let responseId: string | undefined;
@@ -59,6 +63,8 @@ export function createEmbeddedRecovery(options: {
           game: options.game,
           stage,
           attemptId: options.attemptId,
+          ...(options.fallbackOf ? { fallbackOf: options.fallbackOf } : {}),
+          ...(!settled && stage === "frame" && code ? failedFrameAsset(options.frame?.()) : {}),
           serviceOrigin: new URL(options.origin).origin,
           ...(appAsset ? { appAsset } : {}),
           ...(frameOrigin ? { frameOrigin } : {}),
@@ -112,10 +118,23 @@ export function createEmbeddedRecovery(options: {
     responseId = id && /^[A-Za-z0-9_-]{1,100}$/.test(id) ? id : undefined;
     return response;
   };
-  options.signal.addEventListener("abort", stop, { once: true });
+  const exit = () => {
+    if (settled || failed || exited || options.signal.aborted) return;
+    exited = true;
+    emit("info", "Embedded game startup exited", "STARTUP_EXITED");
+  };
+  const hide = (event: PageTransitionEvent) => {
+    if (!event.persisted) exit();
+  };
+  if (typeof window !== "undefined") window.addEventListener("pagehide", hide, true);
+  options.signal.addEventListener("abort", () => {
+    stop();
+    if (typeof window !== "undefined") window.removeEventListener("pagehide", hide, true);
+  }, { once: true });
   emit("info", "Embedded game startup started");
   return {
     mark,
+    exit,
     frameOrigin(origin: string) { frameOrigin = new URL(origin).origin; },
     async prepare(validate: (value: unknown) => boolean): Promise<unknown> {
       try {

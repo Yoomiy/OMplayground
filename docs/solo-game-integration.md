@@ -28,9 +28,20 @@ For compiled exports, follow the [Wasm import skill](../.agents/skills/playgroun
 
 ## Startup and saved progress
 
-The container looks up the save before starting the game. With a saved row, separate time waiting for the player's resume decision from loading time. The route can load successfully while the individual game import still fails. Currently `SOLO_LOADERS` calls imports directly and a rejection can leave the loading indicator visible. The [guarded refresh](error-recovery.md) applies to the wrapped container import only in this sequence.
+The container looks up the save before starting the game. With a saved row, separate time waiting for the player's resume decision from loading time. A failed save lookup offers retry before starting a blank game. Individual imports use [guarded refresh](error-recovery.md) and offer local retry after rejection. A module retry keeps the resume choice and skips another save lookup.
 
-For iframe games, verify that the bridge accepts the intended frame and game key. Check when the game sends `solo-ready` and when it can consume a restored snapshot. For Wasm games, test engine initialization separately from document load. A ready message may only indicate that the bridge accepts commands. See the [compiled game guide](../.agents/skills/playground-import-wasm-game/SKILL.md) and [planned startup diagnostics](diagnostics-coverage.md).
+Search game-server client logs for `Solo game startup`. Group by `context.attemptId`. A manual retry points to the previous attempt via `retryOf`. The `startupMs` values are elapsed milliseconds from attempt creation. Measure module import from `moduleStart` to `module`. The gap after `save` can include user choice. `moduleRetry` marks the automatic import retry.
+
+| Mode | Meaning of `SOLO_STARTUP_OBSERVED` |
+| --- | --- |
+| `native` | React mounted the game component. |
+| `document` | Alge's Escapade or HexGL fired iframe load. An error document can also fire load. |
+| `bridge` | The intended frame sent `solo-ready` for the expected game. |
+| `godot` | The engine startup promise resolved. The restore bridge can signal earlier. |
+
+Keep these outcomes separate when measuring playability. `SOLO_STARTUP_DELAYED` fires at most once after 25 seconds in a monitored stage and permits late completion. Resume choice has no timer. Match a subsequent observation, `SOLO_STARTUP_FAILED` or `SOLO_STARTUP_EXITED` to the same attempt. Missing outcomes remain unknown. For Godot imports preserve the engine signals in the HTML wrapper and verify them separately from the [restore bridge](../.agents/skills/playground-import-wasm-game/SKILL.md).
+
+Run `node apps/web/tools/solo-startup-browser.mjs` with Playwright Chromium or set `PLAYWRIGHT_CHROMIUM_EXECUTABLE`. The fixture uses real wrapper HTML and a stub engine. Verify actual Wasm startup on cold and warm caches during rollout.
 
 Periodic and iframe saves share a [serialized queue](../apps/web/src/lib/soloSaveQueue.ts) per mounted account and game. On an expired JWT the queue checks for a replacement session and attempts refresh if needed. It pauses writes with the rejected token until a different token arrives. Newer snapshots of the same kind can supersede pending writes. The queue lives in memory. Leaving, reloading or changing accounts can discard pending work. Solo drawing has a separate local draft store.
 
