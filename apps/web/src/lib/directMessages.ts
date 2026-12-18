@@ -120,6 +120,7 @@ export async function dmRpc<T>(name: string, args: Record<string, unknown> = {},
           ? "לא ניתן לשלוח הודעה למשתמש הזה כרגע"
           : "לא ניתן לעדכן הודעות כרגע. אפשר לנסות שוב",
       unavailable,
+      error.code === "PGRST303" && /jwt expired/i.test(error.message),
     );
   }
   try {

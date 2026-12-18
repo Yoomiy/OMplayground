@@ -39,7 +39,7 @@ Search game-server client logs for `Solo game startup`. Group by `context.attemp
 | `bridge` | The intended frame sent `solo-ready` for the expected game. |
 | `godot` | The engine startup promise resolved. The restore bridge can signal earlier. |
 
-Keep these outcomes separate when measuring playability. `SOLO_STARTUP_DELAYED` fires at most once after 25 seconds in a monitored stage and permits late completion. Resume choice has no timer. Match a subsequent observation, `SOLO_STARTUP_FAILED` or `SOLO_STARTUP_EXITED` to the same attempt. Missing outcomes remain unknown. For Godot imports preserve the engine signals in the HTML wrapper and verify them separately from the [restore bridge](../.agents/skills/playground-import-wasm-game/SKILL.md).
+Count one `SOLO_STARTUP_STARTED` per attempt, including module-only retries. Link manual retries with `retryOf`. Keep these outcomes separate when measuring playability. `SOLO_STARTUP_DELAYED` fires at most once after 25 seconds in a monitored stage and permits late completion. Resume choice has no timer. Match a subsequent observation, `SOLO_STARTUP_FAILED` or `SOLO_STARTUP_EXITED` to the same attempt. Missing outcomes remain unknown. For Godot imports preserve the engine signals in the HTML wrapper and verify them separately from the [restore bridge](../.agents/skills/playground-import-wasm-game/SKILL.md).
 
 Run `node apps/web/tools/solo-startup-browser.mjs` with Playwright Chromium or set `PLAYWRIGHT_CHROMIUM_EXECUTABLE`. The fixture uses real wrapper HTML and a stub engine. Verify actual Wasm startup on cold and warm caches during rollout.
 

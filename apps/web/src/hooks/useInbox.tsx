@@ -1,3 +1,4 @@
+import { createRecoveryTracker } from "@/utils/flowDiagnostics";
 import { createRealtimeRefresh, legacyPolling } from "@/lib/realtimeRefresh";
 import {
   createContext,
@@ -19,7 +20,7 @@ import {
   type Participant,
   type Thread,
 } from "@/lib/directMessages";
-import { FeatureRetryGate } from "@/lib/featureRecovery";
+import { FeatureRequestError, FeatureRetryGate } from "@/lib/featureRecovery";
 export type PrivateMessageRow = Message;
 export type InboxThread = Thread;
 function useInboxState(userId?: string) {
@@ -46,6 +47,11 @@ function useInboxState(userId?: string) {
   const activeRef = useRef(active);
   activeRef.current = active;
   const alive = useRef(true);
+  const [diagnostics] = useState(() => ({
+    list: createRecoveryTracker("inbox_list"),
+    thread: createRecoveryTracker("inbox_thread"),
+    send: createRecoveryTracker("inbox_send"),
+  }));
   const threadVersion = useRef(0),
     historyVersion = useRef(0);
   const baseline = useRef(false),
@@ -108,6 +114,7 @@ function useInboxState(userId?: string) {
           data = { ...data, messages: collected };
         }
         if (!alive.current || version !== historyVersion.current || id !== activeRef.current) return true;
+        if (!older) diagnostics.thread.finish("recovered", id);
         historyRetryGate.current.success();
         setPartner(data.partner);
         (older ? setHistoryError : setConversationError)("");
@@ -125,6 +132,7 @@ function useInboxState(userId?: string) {
         return true;
       } catch (e) {
         if (!alive.current || id !== activeRef.current || version !== historyVersion.current) return true;
+        if (!older) diagnostics.thread.begin(id, e instanceof FeatureRequestError && e.authExpired);
         historyRetryGate.current.fail(e);
         (older ? setHistoryError : setConversationError)(e instanceof Error ? e.message : "לא ניתן לטעון את השיחה כרגע");
         return false;
@@ -137,7 +145,7 @@ function useInboxState(userId?: string) {
       }
     })();
     return request.promise;
-  }, []);
+  }, [diagnostics]);
   const refetch = useCallback(
     async (older = false, manual = false, includeHistory = true) => {
       if (!userId || !retryGate.current.allows(manual)) return;
@@ -151,6 +159,7 @@ function useInboxState(userId?: string) {
           AbortSignal.timeout(10_000),
         );
         if (!alive.current || version !== threadVersion.current) return;
+        if (!older) diagnostics.list.finish("recovered");
         retryGate.current.success();
         const next = data.threads.slice(0, 30);
         if (!older) {
@@ -180,6 +189,7 @@ function useInboxState(userId?: string) {
         return true;
       } catch (e) {
         if (alive.current && version === threadVersion.current) {
+          if (!older) diagnostics.list.begin("", e instanceof FeatureRequestError && e.authExpired);
           retryGate.current.fail(e);
           setError(e instanceof Error ? e.message : "לא ניתן לעדכן הודעות כרגע");
         }
@@ -187,7 +197,7 @@ function useInboxState(userId?: string) {
         if (alive.current && version === threadVersion.current) setLoading(false);
       }
     },
-    [userId, loadHistory],
+    [userId, loadHistory, diagnostics],
   );
   useEffect(() => {
     alive.current = true;
@@ -272,17 +282,22 @@ function useInboxState(userId?: string) {
     if (!id || !text || sending[id]) return;
     const prior = requests.current.get(id);
     const request = prior?.text === text ? prior : { text, id: crypto.randomUUID() };
+    if (prior && prior !== request) diagnostics.send.finish("cancelled", prior.id);
     requests.current.set(id, request);
     setSending((p) => ({ ...p, [id]: true }));
     setError("");
     try {
       await dmRpc("send_private_message", { p_to: id, p_content: text, p_request_id: request.id });
       if (!alive.current) return;
+      diagnostics.send.finish("recovered", request.id);
       setDrafts((p) => (p[id]?.trim() === text ? { ...p, [id]: "" } : p));
       requests.current.delete(id);
       void refetch();
     } catch (e) {
-      if (alive.current) setError((e as Error).message);
+      if (alive.current) {
+        diagnostics.send.begin(request.id, e instanceof FeatureRequestError && e.authExpired);
+        setError((e as Error).message);
+      }
     } finally {
       if (alive.current) setSending((p) => ({ ...p, [id]: false }));
     }

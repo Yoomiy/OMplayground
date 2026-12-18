@@ -1,5 +1,5 @@
 import { recordFeedback } from "./feedbackHistory";
-import { chunkErrorContext } from "./appAsset";
+import { appEntryAsset, chunkErrorContext } from "./appAsset";
 import { supabase } from "@/lib/supabase";
 import { getClassroomServerUrl } from "@/lib/classroomServerUrl";
 import { getCorrelationId } from "@/utils/correlation";
@@ -102,6 +102,7 @@ export function reportTelemetry(
     } else recordFeedback("app_error");
   }
   const flushTarget = resolveFlushTarget(target);
+  const appAsset = appEntryAsset();
   const normalized = {
     timestamp: new Date().toISOString(),
     eventId: globalThis.crypto?.randomUUID?.(),
@@ -110,7 +111,7 @@ export function reportTelemetry(
     route: entry.route ?? (typeof window !== "undefined" ? window.location.pathname : undefined),
     sessionId: entry.sessionId,
     message: entry.message?.slice(0, 500) || "client telemetry",
-    context: entry.context,
+    context: appAsset ? { ...entry.context, appAsset } : entry.context,
     stack: entry.stack?.slice(0, 2000)
   } satisfies TelemetryEntry;
   const fingerprint = `${flushTarget}:${normalized.level}:${normalized.message}:${normalized.sessionId ?? ""}:${entry.dedupeKey ?? ""}`;

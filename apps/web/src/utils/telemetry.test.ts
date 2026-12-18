@@ -197,7 +197,10 @@ describe("bounded delivery", () => {
     vi.useFakeTimers();
     const events = new EventTarget();
     vi.stubGlobal("window", Object.assign(events, { location: { pathname: "/" } }));
-    vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "hidden" }));
+    vi.stubGlobal("document", Object.assign(new EventTarget(), {
+      visibilityState: "hidden",
+      querySelector: () => ({ src: "https://private.example/assets/index-abc.js?ticket=private" }),
+    }));
     const sendBeacon = vi.fn(() => true);
     vi.stubGlobal("navigator", { sendBeacon });
     const fetchMock = vi.fn();
@@ -208,6 +211,10 @@ describe("bounded delivery", () => {
     events.dispatchEvent(new Event("pagehide"));
     await vi.advanceTimersByTimeAsync(6000);
     expect(sendBeacon).toHaveBeenCalledTimes(1);
+    const [, body] = sendBeacon.mock.calls[0] as unknown as [string, Blob];
+    const payload = await body.text();
+    expect(JSON.parse(payload).logs[0].context.appAsset).toBe("index-abc.js");
+    expect(payload).not.toContain("private");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });

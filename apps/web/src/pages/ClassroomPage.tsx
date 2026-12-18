@@ -1,3 +1,4 @@
+import { createRecoveryTracker } from "@/utils/flowDiagnostics";
 import { recordFeedback } from "@/utils/feedbackHistory";
 import { classroomDisconnectMessage, observeClassroomConnection } from "@/lib/classroomConnection";
 import { createRealtimeRefresh } from "@/lib/realtimeRefresh";
@@ -233,6 +234,7 @@ export function ClassroomPage() {
   // LiveKit Connection & Room state
   const [room, setRoom] = useState<Room | null>(null);
   const roomRef = useRef<Room | null>(null);
+  const reconnectRef = useRef<ReturnType<typeof createRecoveryTracker> | null>(null);
   const connectionRequestRef = useRef<AbortController | null>(null);
   const rejoinMediaPreferences = useRef<{ microphone: boolean; camera: boolean } | null>(null);
   const isEndingClassroomRef = useRef(false);
@@ -260,6 +262,7 @@ export function ClassroomPage() {
   }, [showAccountDialog, user, connState, closeAccountDialog]);
 
   useEffect(() => () => {
+    reconnectRef.current?.finish("cancelled");
     connectionRequestRef.current?.abort();
     connectionRequestRef.current = null;
     void roomRef.current?.disconnect().catch(() => {});
@@ -697,6 +700,7 @@ export function ClassroomPage() {
         if (roomId) void clearClassroomLibrary(roomId).catch(() => {});
         writePresenterSessionToken(roomCode, null);
         setConnError("השיעור הופסק על ידי המורה.");
+        reconnectRef.current?.finish("cancelled");
         roomRef.current?.disconnect();
         roomRef.current = null;
         setRoom(null);
@@ -1337,10 +1341,16 @@ export function ClassroomPage() {
         handStateRef.current.delete(participant.identity);
         updateParticipantList(lkRoom);
       });
+      const reconnect = createRecoveryTracker("classroom_reconnect", { sessionId: roomCode });
+      signal.addEventListener("abort", () => reconnect.finish("cancelled"), { once: true });
       observeClassroomConnection(lkRoom, {
         current: () => !signal.aborted && roomRef.current === lkRoom,
-        reconnecting: setRtcReconnecting,
+        reconnecting: active => {
+          if (active) reconnect.begin();
+          setRtcReconnecting(active);
+        },
         recovered: () => {
+          reconnect.finish("recovered");
           classroomRefreshRef.current?.();
           // Republish our own state, then hydrate peers, including anyone who joined while offline.
           const localIdentity = lkRoom.localParticipant.identity;
@@ -1355,6 +1365,7 @@ export function ClassroomPage() {
           requestHandStates(lkRoom);
         },
         disconnected: (reason) => {
+          reconnect.finish("failed");
           classroomRefreshRef.current?.();
           cancelHandSyncRef.current?.();
           handStateRef.current.clear();
@@ -1456,6 +1467,7 @@ export function ClassroomPage() {
         window.clearTimeout(connectTimeout);
       }
       if (signal.aborted || classroomEndedByHostRef.current) return;
+      reconnectRef.current = reconnect;
       roomRef.current = lkRoom;
       rejoinMediaPreferences.current = null;
       setRoom(lkRoom);
@@ -1571,6 +1583,7 @@ export function ClassroomPage() {
     }
     if (roomRef.current !== currentRoom) return false;
     clearCachedClassroomChats();
+    reconnectRef.current?.finish("cancelled");
     roomRef.current = null;
     setRoom(null);
     setConnState(switchingAccount ? "connecting" : "disconnected");

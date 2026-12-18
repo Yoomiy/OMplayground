@@ -1,3 +1,4 @@
+import { createRecoveryTracker } from "@/utils/flowDiagnostics";
 import { createRealtimeRefresh, legacyPolling } from "@/lib/realtimeRefresh";
 import { useGameNavigation } from "@/hooks/useGameNavigation";
 import { challengeEntryDecision } from "@/lib/gameNavigation";
@@ -37,6 +38,7 @@ export function ChallengeDock() {
   const switchDialog = useRef<HTMLDialogElement>(null);
   const prompted = useRef(new Set<string>());
   const entryFailed = useRef(new Set<string>());
+  const [entryRecovery] = useState(() => createRecoveryTracker("challenge_entry"));
   const entering = useRef(false);
   const entryAbort = useRef<AbortController | null>(null);
   const entryBlocked = useRef(new Set<string>());
@@ -114,6 +116,8 @@ export function ChallengeDock() {
     setBusy((previous) => ({ ...previous, [row.id]: true }));
     setErrors((previous) => ({ ...previous, [row.id]: "" }));
     let unavailable = false;
+    let attempted = false;
+    let authExpired = false;
     try {
       const previousId = activity.current.sessionId;
       const phase = await activity.current.inspect();
@@ -162,12 +166,14 @@ export function ChallengeDock() {
         return;
       }
       const accepting = row.status === "pending";
+      attempted = true;
       const { data, error } = await supabase.rpc(accepting ? "accept_game_challenge" : "prepare_challenge_entry", {
         p_id: row.id,
         p_leave_session: previousId ?? null,
         ...(confirmed && allowActive ? { p_allow_active: true } : {}),
       }).abortSignal(AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]));
       if (error) {
+        authExpired = error.code === "PGRST303" && /jwt expired/i.test(error.message);
         if (!controller.signal.aborted)
           reportCaughtError("Challenge room entry failed", error, {
             appArea: "challenges", operation: accepting ? "accept-and-enter" : "prepare-entry", challengeId: row.id,
@@ -195,6 +201,7 @@ export function ChallengeDock() {
         entryBlocked.current.has(row.id)
       )
         return;
+      entryRecovery.finish("recovered", row.id);
       entryFailed.current.delete(row.id);
       if (accepting) {
         ++mutationVersion.current;
@@ -215,6 +222,7 @@ export function ChallengeDock() {
       navigateRef.current(`/play/${data}?mode=player`);
     } catch (error) {
       if (entryEpoch !== generation.current || controller.signal.aborted || activity.current.key !== previousKey) return;
+      if (attempted) entryRecovery.begin(row.id, authExpired);
       entryFailed.current.add(row.id);
       setFilter("all");
       if (unavailable)
@@ -233,7 +241,7 @@ export function ChallengeDock() {
       if (entryEpoch === generation.current)
         setBusy((previous) => ({ ...previous, [row.id]: false }));
     }
-  }, []);
+  }, [entryRecovery]);
   useEffect(() => {
     setSwitchPrompt(null);
     switchFrom.current = null;
@@ -273,6 +281,7 @@ export function ChallengeDock() {
     seen.current.clear();
     previousAvailability.current.clear();
     prompted.current.clear();
+    entryRecovery.clear();
     entryFailed.current.clear();
     entryBlocked.current.clear();
     toastQueue.current = [];
@@ -298,6 +307,7 @@ export function ChallengeDock() {
     const rollback = legacyPolling("challenges");
     let refreshRequest: AbortController | null = null;
     const retryGate = new FeatureRetryGate();
+    const listRecovery = createRecoveryTracker("challenge_list");
     const refresh = async (manual = false) => {
       if (fetching || document.hidden || !retryGate.allows(manual)) return false;
       fetching = true;
@@ -327,6 +337,7 @@ export function ChallengeDock() {
           throw new FeatureRequestError(
             "לא ניתן לרענן הזמנות כרגע. ההזמנות הקיימות נשמרו",
             backendUnavailable(error),
+            error.code === "PGRST303" && /jwt expired/i.test(error.message),
           );
         }
         const next = parseInvitations(data);
@@ -345,6 +356,7 @@ export function ChallengeDock() {
             recovery.snapshot();
           }, schedule.delay);
         }
+        listRecovery.finish("recovered");
         retryGate.success();
         const priorRows = rowsRef.current;
         for (const row of next)
@@ -404,6 +416,7 @@ export function ChallengeDock() {
         reportCaughtError("Game challenge refresh failed", error, {
           appArea: "challenges", operation: "list", code: requestCode,
         }, "game-server", "warn");
+        listRecovery.begin("", error instanceof FeatureRequestError && error.authExpired);
         retryGate.fail(error);
         setErrors((previous) => ({
           ...previous,
@@ -450,7 +463,7 @@ export function ChallengeDock() {
       window.removeEventListener("challenges-changed", onRefresh);
       window.removeEventListener("challenges-retry", onRetry);
     };
-  }, [user?.id, enter, showToast]);
+  }, [user?.id, enter, showToast, entryRecovery]);
   useEffect(() => {
     if (open) refreshInvitations.current?.();
   }, [open]);

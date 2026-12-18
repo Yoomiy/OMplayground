@@ -1,3 +1,4 @@
+import { createRecoveryTracker } from "@/utils/flowDiagnostics";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { KidDesktopShell, desktopPanelClass } from "@/components/KidDesktopShell";
@@ -233,6 +234,10 @@ function SoloGameSession({ gameKey }: { gameKey?: string }) {
   }, [hasStarted, gameKey]);
 
   const queue = useMemo(() => createSoloSaveQueue({
+    diagnostics: {
+      persistence: (operation, reason) => createRecoveryTracker(operation, { game: key, reason }),
+      auth: createRecoveryTracker("session_refresh", { game: key }),
+    },
     write: upsertSoloGameSave,
     remove: async () => {
       await deleteSoloGameSave(user?.id, gameKey);
@@ -249,7 +254,7 @@ function SoloGameSession({ gameKey }: { gameKey?: string }) {
     },
     saved: setSave,
     warning: setUnsaved
-  }), [drawingDraftStore, gameKey, user?.id]);
+  }), [drawingDraftStore, gameKey, key, user?.id]);
 
   useEffect(() => {
     if (session) queue.updateToken(session.access_token);

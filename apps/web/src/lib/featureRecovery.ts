@@ -3,6 +3,7 @@ export class FeatureRequestError extends Error {
   constructor(
     message: string,
     readonly unavailable = false,
+    readonly authExpired = false,
   ) {
     super(message);
     this.name = "FeatureRequestError";

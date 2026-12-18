@@ -20,22 +20,22 @@ export function createSoloStartup(game: string, mode: Mode, retryOf?: string) {
   let frame: HTMLIFrameElement | undefined;
   const record = feedbackRecorder();
   const identity = { game, attemptId };
-  let lookupStarted = false;
+  let started = false;
   const mark = (key: "save" | "moduleStart" | "moduleRetry" | "module" | "mounted" | "loaded" | "bridge" | "engine") => {
     if (finished || startupMs[key] !== undefined) return;
     startupMs[key] = elapsed();
     record(`solo_${key}`, { ...identity, retryOf: key === "moduleStart" ? retryOf : undefined });
   };
 
-  function emit(outcome: Outcome, code?: string, failedAsset?: string) {
+  function emit(outcome: Outcome | "started", code?: string, failedAsset?: string) {
     if (finished) return;
-    if (outcome !== "delayed") {
+    if (outcome !== "started" && outcome !== "delayed") {
       finished = true;
       clearTimeout(timer);
     }
     try {
       const failure = failedAsset ? { failedAsset, assetStatus: undefined } : failedFrameAsset(frame);
-      record(`solo_${outcome}`, { ...identity, stage, code, asset: failure?.failedAsset, status: failure?.assetStatus });
+      if (outcome !== "started") record(`solo_${outcome}`, { ...identity, stage, code, asset: failure?.failedAsset, status: failure?.assetStatus });
       reportTelemetry({
         level: outcome === "failed" ? "error" : outcome === "delayed" ? "warn" : "info",
         message: "Solo game startup " + outcome,
@@ -114,8 +114,11 @@ export function createSoloStartup(game: string, mode: Mode, retryOf?: string) {
   return {
     attemptId, game, mode, mounted,
     lookup() {
-      if (!lookupStarted) record("solo_lookup", { ...identity, retryOf });
-      lookupStarted = true;
+      if (!started) {
+        started = true;
+        record("solo_lookup", { ...identity, retryOf });
+        emit("started");
+      }
       watch("save");
     },
     saved(choice: boolean) {
@@ -123,7 +126,15 @@ export function createSoloStartup(game: string, mode: Mode, retryOf?: string) {
       watch(choice ? "choice" : "module");
     },
     saveFailed() { emit("failed", "SAVE_LOOKUP_FAILED"); },
-    loading() { mark("moduleStart"); watch("module"); },
+    loading() {
+      mark("moduleStart");
+      watch("module");
+      // A manual module retry reuses the save selection and skips lookup.
+      if (!started) {
+        started = true;
+        emit("started");
+      }
+    },
     retried() { mark("moduleRetry"); },
     imported() { mark("module"); watch("render"); },
     importFailed(error: unknown) {

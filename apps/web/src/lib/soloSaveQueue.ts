@@ -1,6 +1,8 @@
+import type { createRecoveryTracker } from "@/utils/flowDiagnostics";
 import { feedbackRecorder } from "@/utils/feedbackHistory";
 import type { SoloGameSave, UpsertSoloGameSaveInput } from "./soloGameSaves";
 
+type Tracker = ReturnType<typeof createRecoveryTracker>;
 type Input = UpsertSoloGameSaveInput;
 type Job = {
   input: Input | null;
@@ -30,10 +32,24 @@ export function createSoloSaveQueue(options: {
   recover: (rejectedToken: string) => Promise<string | undefined>;
   saved: (row: SoloGameSave | null) => void;
   warning: (visible: boolean) => void;
+  diagnostics?: {
+    persistence: (operation: "solo_write" | "solo_delete", reason: "expired" | "network" | "rejected") => Tracker;
+    auth: Tracker;
+  };
 }) {
   const pending: Job[] = [];
   const record = feedbackRecorder();
   let saveFailed = false;
+  let persistence: Tracker | undefined;
+  const auth = options.diagnostics?.auth;
+  let authPending = false;
+  function finishRecovery(status: "recovered" | "failed" | "cancelled" | "unconfirmed") {
+    persistence?.finish(status);
+    persistence = undefined;
+    if (authPending) auth?.finish(status);
+    authPending = false;
+    saveFailed = false;
+  }
   let running = false;
   let closed = false;
   let token = "";
@@ -43,6 +59,7 @@ export function createSoloSaveQueue(options: {
   let delay = 2000;
 
   function cancel() {
+    finishRecovery("cancelled");
     clearTimeout(retry);
     retry = undefined;
     for (const item of pending.splice(0)) item.reject(new DOMException("Save cancelled", "AbortError"));
@@ -60,6 +77,7 @@ export function createSoloSaveQueue(options: {
   function updateToken(next: string) {
     if (closed || !next || next === token) return;
     token = next;
+    if (authPending && token !== rejected) auth?.progress("replacement");
     void drain();
   }
 
@@ -78,9 +96,10 @@ export function createSoloSaveQueue(options: {
       rejected = undefined;
       delay = 2000;
       pending.shift();
-      if (saveFailed && !pending.length) {
-        record("save_recovered");
-        saveFailed = false;
+      if (saveFailed) {
+        // Only the failed head (or its coalesced successor) can settle this recovery.
+        if (!input || row) record("save_recovered");
+        finishRecovery(input && !row ? "unconfirmed" : "recovered");
       }
       options.saved(row);
       current.resolve();
@@ -91,21 +110,30 @@ export function createSoloSaveQueue(options: {
       saveFailed = true;
       options.warning(true);
       const { code, message, status } = (error ?? {}) as { code?: string; message?: string; status?: number };
-      if (code === "PGRST303" && /jwt expired/i.test(message ?? "")) {
+      const expired = code === "PGRST303" && /jwt expired/i.test(message ?? "");
+      persistence ??= options.diagnostics?.persistence(input ? "solo_write" : "solo_delete",
+        expired ? "expired" : status === 0 ? "network" : "rejected");
+      persistence?.begin("", expired);
+      if (expired) {
+        authPending = true;
+        auth?.begin();
         rejected = sentToken;
         if (token === sentToken && !triedRefresh) {
           triedRefresh = true;
           record("auth_recovery");
           const next = await options.recover(sentToken).catch(() => undefined);
-          if (token === sentToken && next && !closed) token = next;
-          if (!closed) record(token !== sentToken ? "auth_refreshed" : "auth_waiting");
+          if (token === sentToken && next && !closed) updateToken(next);
+          if (pending[0] !== current || closed) return;
+          record(token !== sentToken ? "auth_refreshed" : "auth_waiting");
         }
+        if (token === sentToken) auth?.progress("waiting");
         mergeSupersededWrite();
       } else if (input && status === 0) {
         mergeSupersededWrite();
         retry = setTimeout(resume, delay);
         delay = Math.min(delay * 2, 30000);
       } else {
+        finishRecovery("failed");
         pending.shift();
         current.reject(error);
       }

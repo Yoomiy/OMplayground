@@ -75,6 +75,8 @@ must never depend on telemetry delivery.
 
 #### Interpreting browser delivery
 
+Shared browser telemetry includes `context.appAsset` when the module entry has a recognized bundled JavaScript filename. Use the basename to group client builds. It can be absent in development and does not identify the server deployment.
+
 The [browser reporter](../apps/web/src/utils/telemetry.ts) buffers up to 100 entries per destination, normally flushes after five seconds or at ten entries, and retries failed requests with backoff. Matching fingerprints within three seconds can collapse. Include an attempt-specific `dedupeKey` for separate retries and put the searchable attempt ID in context too. The key itself stays local.
 
 A hidden tab tries a keepalive flush. On page exit, a beacon can take over a batch awaiting authentication or send only events queued behind a running fetch. An accepted beacon means browser handoff. Delivery remains unconfirmed. The client limits each body to 30,000 bytes, skips unserializable entries and entries above 24,000 bytes, and protects in-flight entries on overflow.

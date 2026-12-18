@@ -3,7 +3,10 @@ import { createServer } from "vite";
 import { chromium } from "../../../games/wobble-rush/node_modules/@playwright/test/index.mjs";
 import assert from "node:assert/strict";
 
+const telemetry = [];
 const fixture = `
+import {flushTelemetry} from '/src/utils/telemetry';
+window.flushLogs=()=>flushTelemetry("game-server");
 import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {BrowserRouter,useNavigate} from 'react-router-dom';
@@ -36,27 +39,31 @@ Object.defineProperty(supabase,'from',{value:table=>{
      return {data:profile,error:null};
    }
    if(table==='game_sessions' && single){
-     if(fields==='status'){
+     if(fields==='status'||fields==='status,is_open'){
        window.fixture.inspectionCalls++;
        window.fixture.inspectionRequests.push(filters.id);
        if(window.fixture.inspectionHang)await new Promise(resolve=>window.fixture.finishInspection=resolve);
        if(window.fixture.inspectionFailure)return {data:null,error:{code:'NETWORK',message:'fixture inspection failure'}};
        const status=window.fixture.roomStatuses?.[filters.id]??window.fixture.roomStatus;
-       return {data:status===null?null:{status},error:null};
+       return {data:status===null?null:{status,is_open:true},error:null};
      }
-     if(window.fixture.roomFailure || (filters.invitation_code && window.fixture.joinFailure)) throw new Error('fixture room transport');
+     if(window.fixture.roomFailure) throw new Error('fixture room transport');
      return {data:{id:'room',status:'playing',games:{name_he:'Fixture game',game_url:'chess'}},error:null};
    }
    return {data:single?null:[],error:null};
  };
- const q={select:value=>{fields=value;return q;},eq:(key,value)=>{filters[key]=value;return q;},abortSignal:value=>{signal=value;return q;},in:()=>q,not:()=>q,contains:()=>q,order:()=>q,limit:()=>q,maybeSingle:()=>abortable(result(true),signal),then:(resolve,reject)=>result().then(resolve,reject)};
+ const q={select:value=>{fields=value;return q;},eq:(key,value)=>{filters[key]=value;return q;},abortSignal:value=>{signal=value;return q;},in:()=>q,not:()=>q,contains:()=>q,is:()=>q,order:()=>q,limit:()=>q,maybeSingle:()=>abortable(result(true),signal),then:(resolve,reject)=>result().then(resolve,reject)};
  return q;
 }});
-Object.defineProperty(supabase,'channel',{value:()=>{const c={on:(type,filter,callback)=>{if(filter?.table==='game_challenges')window.fixture.challengeListeners.push(callback);return c;},subscribe:()=>c,track:async()=>{},presenceState:()=>({})};return c;}});
+Object.defineProperty(supabase,'channel',{value:()=>{const c={on:(type,filter,callback)=>{if(filter?.table==='game_challenges')window.fixture.challengeListeners.push(callback);return c;},subscribe:callback=>{queueMicrotask(()=>callback?.("SUBSCRIBED"));return c;},track:async()=>{},presenceState:()=>({})};return c;}});
 Object.defineProperty(supabase,'removeChannel',{value:async()=>{}});
 Object.defineProperty(supabase,'rpc',{value:(name,args)=>{
  const request=(async()=>{
  window.fixture.requests.push(name);
+ if(name==='resolve_game_invite')return window.fixture.joinFailure?{error:{message:'fixture invite transport'}}:{data:'room'};
+ if(name==='playground_access_snapshot')return {data:{profile}};
+ if(name==='playground_invitation_snapshot'||name==='playground_challenge_departure')
+   return {error:{code:'PGRST202',message:'fixture uses legacy invitation endpoints'}};
  if(name==='accept_game_challenge'||name==='prepare_challenge_entry'){
    window.fixture.entryCalls.push({name,...args});
    if(window.fixture.entryHang)await new Promise(resolve=>window.fixture.finishEntry=resolve);
@@ -126,6 +133,7 @@ const faults = {
 };
 process.chdir(new URL("../", import.meta.url).pathname);
 process.env.VITE_SUPABASE_URL = "http://127.0.0.1:19031";
+process.env.VITE_GAME_SERVER_URL = process.env.VITE_SUPABASE_URL;
 process.env.VITE_SUPABASE_PUBLISHABLE_KEY = "fixture-key";
 const server = await createServer({
   root: new URL("../", import.meta.url).pathname,
@@ -136,6 +144,13 @@ const server = await createServer({
       enforce: "pre",
       configureServer(server) {
         server.middlewares.use(async (req, res, next) => {
+          if (req.url === "/api/telemetry") {
+            let body = "";
+            for await (const chunk of req) body += chunk;
+            telemetry.push(...JSON.parse(body).logs);
+            res.end("{}");
+            return;
+          }
           if (req.url?.split("?")[0] !== "/__recovery.html") return next();
           res.setHeader("Content-Type", "text/html");
           res.end(
@@ -151,7 +166,7 @@ const server = await createServer({
       },
       load(id) {
         if (id === "/__recovery.tsx") return fixture;
-        if (process.argv.includes("--challenge-entry") && id.endsWith("/game/SoloGameContainer.tsx"))
+        if ((process.argv.includes("--challenge-entry") || process.argv.includes("--entry-recovery")) && id.endsWith("/game/SoloGameContainer.tsx"))
           return gameStandIn + '\nexport default GameSessionContainer;';
         if (
           /\/game\/(GameSessionContainer|RocketSessionContainer|WobbleSessionContainer)\.tsx$/.test(
@@ -199,7 +214,7 @@ try {
   if (process.argv.includes("--dm-history")) {
     await dmHistoryChecks(page);
     assert.deepEqual(unexpected, []);
-  } else if (process.argv.includes("--challenge-entry")) {
+  } else if (process.argv.includes("--challenge-entry") || process.argv.includes("--entry-recovery")) {
     await challengeEntryChecks(page);
     assert.deepEqual(unexpected, []);
   } else if (process.argv.includes("--challenges")) {
@@ -222,7 +237,7 @@ try {
       initialCalls,
     );
     await page.evaluate(() => (window.fixture.migrationMissing = false));
-    await page.getByRole("button", { name: "נסו שוב", exact: true }).click();
+    await page.getByRole("dialog", { name: "הזמנות למשחק", exact: true }).getByRole("button", { name: "נסו שוב", exact: true }).click();
     await page
       .getByRole("alert")
       .filter({ hasText: "לא ניתן לרענן הזמנות" })
@@ -235,7 +250,7 @@ try {
     const mounts = await page.evaluate(() => window.fixture.gameMounts);
     await page.evaluate(() => {
       window.fixture.throwChallenge = true;
-      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("online"));
     });
     await page.clock.fastForward(1100);
     const challengeFault = page.getByRole("alert").filter({ hasText: "ההזמנות אינן זמינות כרגע" });
@@ -249,7 +264,7 @@ try {
     // Malformed successful responses are contained, with an explicit retry.
     await page.evaluate(() => {
       window.fixture.malformedInbox = true;
-      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("online"));
     });
     await page.getByRole("button", { name: /^הודעות, 1 לא נקראו$/ }).click();
     await page.getByRole("alert").filter({ hasText: "ההודעות אינן זמינות כרגע" }).waitFor();
@@ -260,7 +275,7 @@ try {
     // A panel crash must keep its surrounding dialog, draft, and game state.
     await page.evaluate(() => {
       window.fixture.throwInbox = true;
-      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("online"));
     });
     await page.clock.fastForward(16_000);
     const panelFault = page.getByRole("alert").filter({ hasText: "לא ניתן להציג את השיחה כרגע" });
@@ -275,11 +290,17 @@ try {
     await page.getByRole("button", { name: "Move 1", exact: true }).waitFor();
     assert.equal(await page.evaluate(() => window.fixture.gameMounts), mounts);
 
+    await page.evaluate(() => window.flushLogs());
+    for (const operation of ["challenge_list", "inbox_list"]) {
+      const events = telemetry.filter(e => e.context?.operation === operation);
+      assert.ok(events.some(e => e.context.status === "recovered" &&
+        events.some(start => start.context.status === "started" && start.context.attemptId === e.context.attemptId)));
+    }
     console.log("Inbox panel recovery passed");
     // The outer shared-widget boundary also leaves the game mounted.
     await page.evaluate(() => {
       window.fixture.throwMessages = true;
-      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("online"));
     });
     await page.clock.fastForward(16_000);
     const messagesFault = page.getByRole("alert").filter({ hasText: "ההודעות אינן זמינות כרגע" });
@@ -382,7 +403,7 @@ async function dmHistoryChecks(page) {
   // A live refresh while an older page is pending must preserve both requests.
   await page.evaluate((partner) => {
     window.fixture.histories[partner].push(window.fixture.makeHistoryMessage(126));
-    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("online"));
   }, partner);
   await waitCount(51);
   await page.evaluate(() => { window.fixture.delayHistory = false; window.fixture.releaseHistory(); });
@@ -407,7 +428,7 @@ async function dmHistoryChecks(page) {
   // More than a full page missed during an outage must not create a message gap.
   await page.evaluate((partner) => {
     for (let n = 127; n <= 197; n++) window.fixture.histories[partner].push(window.fixture.makeHistoryMessage(n));
-    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("online"));
   }, partner);
   await waitCount(197);
   assert.deepEqual(await anchor(), reading);
@@ -444,7 +465,7 @@ async function dmHistoryChecks(page) {
   assert.equal(await atBottom(), true);
   await page.evaluate((partner) => {
     window.fixture.histories[partner].push(window.fixture.makeHistoryMessage(198));
-    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("online"));
   }, partner);
   await list.locator('[data-inbox-message-id="history-0198"]').waitFor();
   assert.equal(await atBottom(), true);
@@ -510,6 +531,15 @@ async function challengeEntryChecks(page) {
     name: "accept_game_challenge", p_id: "Entry", p_leave_session: "current-room", p_allow_active: true,
   });
 
+  await page.evaluate(() => window.flushLogs());
+  const entry = telemetry.filter(e => e.context?.operation === "challenge_entry");
+  assert.deepEqual(entry.map(e => e.context.status), ["started", "recovered"]);
+  assert.equal(entry[0].context.attemptId, entry[1].context.attemptId);
+  if (process.argv.includes("--entry-recovery")) {
+    console.log("PASS: challenge entry recovery");
+    return;
+  }
+
   // Returning recipients and challengers use the same explicit switch as acceptance.
   for (const recipient of [true, false]) {
     const source = recipient ? "recipient-active-room" : "challenger-active-room";
@@ -571,7 +601,7 @@ async function challengeEntryChecks(page) {
   assert.equal(await page.evaluate(() => window.fixture.entryCalls.length), beforeSelection + 1);
   await page.keyboard.press("Escape");
 
-  // A hanging lookup is bounded and shared with a manual inspection, then recoverable.
+  // A stalled subscription snapshot still permits a bounded, independent manual check.
   await page.evaluate(() => {
     window.fixture.inspectionHang = true;
     window.fixture.invites = [window.fixture.makeEntryInvite()];
@@ -579,10 +609,11 @@ async function challengeEntryChecks(page) {
     window.dispatchEvent(new Event("challenges-changed"));
   });
   await openPanel();
+  await page.waitForFunction(() => window.fixture.inspectionRequests.includes("unverified-room"));
   const calls = await page.evaluate(() => window.fixture.inspectionCalls);
   await panel.getByRole("button", { name: "בדיקה וכניסה לחדר", exact: true }).click();
   await panel.getByText("לא ניתן לבדוק את מצב החדר הנוכחי", { exact: false }).waitFor({ timeout: 12000 });
-  assert.equal(await page.evaluate(() => window.fixture.inspectionCalls), calls);
+  assert.equal(await page.evaluate(() => window.fixture.inspectionCalls), calls + 1);
   assert.equal(await panel.getByRole("button", { name: "בדיקה וכניסה לחדר", exact: true }).isEnabled(), true);
   await page.evaluate(() => {
     window.fixture.inspectionHang = false;
@@ -625,7 +656,7 @@ async function challengeEntryChecks(page) {
   await page.evaluate(() => window.fixture.navigate("/classroom-ended"));
   await page.locator("#challenge-list").waitFor({ state: "detached" });
   const classroomCalls = await page.evaluate(() => window.fixture.requests.filter((name) => name === "list_game_challenges").length);
-  await page.evaluate(() => { window.dispatchEvent(new Event("focus")); window.dispatchEvent(new Event("challenges-retry")); });
+  await page.evaluate(() => { window.dispatchEvent(new Event("online")); window.dispatchEvent(new Event("challenges-retry")); });
   assert.equal(await page.evaluate(() => window.fixture.requests.filter((name) => name === "list_game_challenges").length), classroomCalls);
   console.log("PASS: manual/automatic separation, both-role re-entry, active-consent race, paused selection without cascading, bounded inspection/list retry, stale navigation and classroom separation");
 }
@@ -740,7 +771,7 @@ async function challengeChecks(page) {
       actor: "00000000-0000-0000-0000-000000000002",
       closed_room: false,
     };
-    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("online"));
   });
   await page.getByRole("button", { name: "Move 0", exact: true }).click();
   await page.getByRole("button", { name: "Move 1", exact: true }).waitFor(); // peer's active-game withdrawal does not eject me

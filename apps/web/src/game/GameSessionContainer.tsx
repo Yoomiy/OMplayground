@@ -1,3 +1,4 @@
+import { createBoardStartup } from "@/utils/flowDiagnostics";
 import { RecessEndedContext } from "@/components/Protected";
 import { watchRoomSession } from "@/lib/roomSessionSnapshot";
 import { useAuth } from "@/hooks/useAuth";
@@ -121,6 +122,19 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
   const isStaffObserver = isStaff && participationMode !== "player";
   const isChildSpectator = !isStaff && participationMode === "spectator";
   const socketRef = useRef<Socket | null>(null);
+  const [startup] = useState(() => createBoardStartup(sessionId));
+  useEffect(() => {
+    let active = true;
+    const hide = (event: PageTransitionEvent) => { if (!event.persisted) startup.exit(); };
+    // StrictMode can immediately dispose the first effect before a connection starts.
+    queueMicrotask(() => { if (active) startup.start(); });
+    window.addEventListener("pagehide", hide, true);
+    return () => {
+      active = false;
+      window.removeEventListener("pagehide", hide, true);
+      startup.exit();
+    };
+  }, [startup]);
   const closeRecess = useContext(RecessEndedContext);
   const [canRetryConnection, setCanRetryConnection] = useState(false);
   const [gameKey, setGameKey] = useState<string | null>(null);
@@ -208,6 +222,7 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
                   sessionId,
                   context: {
                     appArea: "game-session",
+                    attemptId: startup.attemptId,
                     code: ack?.error?.code,
                     event: "JOIN_ROOM"
                   }
@@ -217,6 +232,7 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
               setStatus(ack?.error?.message ?? "ההצטרפות לחדר נכשלה. אפשר לנסות שוב.");
               return;
             }
+            startup.admitted();
             setStatus("מחובר");
             setParticipationMode(ack?.spectator ? "spectator" : "player");
             if (ack?.fallbackReason === "ROOM_FULL") {
@@ -339,7 +355,7 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
             level: "error",
             message: "Game socket connect_error",
             sessionId,
-            context: { appArea: "game-session", code: err.message }
+            context: { appArea: "game-session", attemptId: startup.attemptId, code: err.message }
           },
           "game-server"
         );
@@ -360,7 +376,7 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
       socket?.disconnect();
       socketRef.current = null;
     };
-  }, [sessionId, inviteCode, closeRecess, requestedParticipationMode]);
+  }, [sessionId, inviteCode, closeRecess, requestedParticipationMode, startup]);
 
   function retryConnection() {
     const socket = socketRef.current;
@@ -758,6 +774,7 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
             }
           >
             <LazyGameBoard
+              onStartup={startup.board}
               gameKey={gameKey}
               boardProps={{
                 gameState,

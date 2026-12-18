@@ -24,7 +24,7 @@ it("separates resume choice and import retry from native mount time", () => {
   attempt.imported();
   attempt.mounted(null);
   attempt.exit();
-  expect(logs()).toEqual([expect.objectContaining({
+  expect(logs()).toEqual([expect.objectContaining({ event: "SOLO_STARTUP_STARTED" }), expect.objectContaining({
     event: "SOLO_STARTUP_OBSERVED", mode: "native", delayed: false,
     startupMs: { save: 200, moduleStart: 60200, moduleRetry: 60350, module: 60350, mounted: 60350 },
   })]);
@@ -62,8 +62,8 @@ it("keeps just the module filename on rejection and cancels the deadline", () =>
   attempt.loading();
   attempt.importFailed(new TypeError("Failed to fetch dynamically imported module: https://private.example/assets/snake-a.js?ticket=secret"));
   vi.advanceTimersByTime(60_000);
-  expect(logs()).toHaveLength(1);
-  expect(logs()[0]?.failedAsset).toBe("snake-a.js");
+  expect(logs()).toHaveLength(2);
+  expect(logs()[1]?.failedAsset).toBe("snake-a.js");
   expect(JSON.stringify(logs())).not.toMatch(/private|secret/);
 });
 

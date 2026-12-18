@@ -184,10 +184,12 @@ const BOARD_LOADERS: Record<
 
 export function LazyGameBoard({
   gameKey,
-  boardProps
+  boardProps,
+  onStartup
 }: {
   gameKey: string;
   boardProps: BoardProps;
+  onStartup?: (game: string, loaded: boolean) => void;
 }) {
   const [entry, setEntry] = useState<BoardRegistryEntry | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -214,6 +216,11 @@ export function LazyGameBoard({
       cancelled = true;
     };
   }, [gameKey]);
+
+  // Effects only run after the loaded board has committed successfully.
+  useEffect(() => {
+    if (entry || loadError) onStartup?.(gameKey, Boolean(entry));
+  }, [entry, loadError, gameKey, onStartup]);
 
   if (loadError) {
     return (

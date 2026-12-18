@@ -102,7 +102,7 @@ it("retains partial solo launches and failed asset names without the exception",
 
 it("records recovery without the save or credentials", async () => {
   const queue = createSoloSaveQueue({
-    write: vi.fn().mockRejectedValueOnce({ code: "PGRST303", message: "JWT expired" }).mockResolvedValue(null),
+    write: vi.fn().mockRejectedValueOnce({ code: "PGRST303", message: "JWT expired" }).mockResolvedValue({ game_key: "snake" }),
     remove: vi.fn(), recover: async () => "private-new", saved: vi.fn(), warning: vi.fn(),
   });
   queue.updateToken("private-old");

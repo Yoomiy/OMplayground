@@ -75,20 +75,24 @@ try {
     }`,
   }));
   const retry = page.getByRole("button", { name: "נסו שוב" });
-  const logs = () => page.evaluate(() => window.logs);
+  const logs = () => page.evaluate(() => window.logs.filter(l => l.event !== "SOLO_STARTUP_STARTED"));
+  const waitForOutcomes = count => page.waitForFunction(n =>
+    window.logs?.filter(l => l.event !== "SOLO_STARTUP_STARTED").length === n, count);
   await page.goto(url + "?save");
   await retry.waitFor();
   assert.equal((await logs())[0].code, "SAVE_LOOKUP_FAILED");
   await page.evaluate(() => { window.recovered = true; });
   await retry.click();
-  await page.waitForFunction(() => window.logs.length === 2);
+  await waitForOutcomes(2);
   const [first, recovered] = await logs();
   assert.equal(recovered.retryOf, first.attemptId);
+  const starts = () => page.evaluate(() => window.logs.filter(l => l.event === "SOLO_STARTUP_STARTED").map(l => l.attemptId));
+  assert.deepEqual(await starts(), [first.attemptId, recovered.attemptId]);
   assert.equal(recovered.stage, "engine");
   assert.ok(recovered.startupMs.engine >= recovered.startupMs.bridge);
   mode = "fail";
   await page.goto(url);
-  await page.waitForFunction(() => window.logs?.length);
+  await waitForOutcomes(1);
   assert.equal((await logs())[0].code, "ENGINE_START_FAILED");
   assert.ok(!JSON.stringify(await logs()).includes("private"));
 
@@ -103,9 +107,10 @@ try {
   assert.equal((await logs())[0].code, "MODULE_IMPORT_FAILED");
   const reads = await page.evaluate(() => window.reads);
   await retry.click();
-  await page.waitForFunction(() => window.logs.length === 2);
+  await waitForOutcomes(2);
   const [blocked, again] = await logs();
   assert.equal(again.retryOf, blocked.attemptId);
+  assert.deepEqual(await starts(), [blocked.attemptId, again.attemptId]);
   assert.equal(await page.evaluate(() => window.reads), reads);
   assert.deepEqual(errors, []);
   console.log("Solo startup browser checks passed");
