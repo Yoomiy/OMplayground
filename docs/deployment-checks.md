@@ -2,7 +2,7 @@
 
 The `Deployment checks` workflow publishes one commit status:
 `Vercel - o-mplayground-game-server: checks`.
-It stays pending until both push workflows, `Voxel runtime` and `Classroom service`,
+It stays pending until `voxel.yml`, `classroom.yml` and `session-checks.yml`
 finish successfully for the same commit and branch. A failed or canceled workflow
 fails the gate. This covers runtime, resilience, image and classroom checks.
 Required runtime checks retain engine/domain/Wasm, source/packaged integration,
@@ -33,6 +33,31 @@ This does not add a production or preview deployment command, change branch
 protection, or configure Railway services.
 
 See [Vercel Deployment Checks](https://vercel.com/docs/deployment-checks).
+
+## Which changes need a web deployment?
+
+[Web configuration](../apps/web/vercel.json) runs the [path check](../apps/web/tools/ignore-vercel-build.mjs) from `apps/web` before dependency installation. It compares the last successful deployment on the branch (`VERCEL_GIT_PREVIOUS_SHA`) with the current Git tree. One relevant change anywhere in the range triggers a build. Moves check both paths. First deployments, same-revision redeploys, unavailable history and unclassified paths build conservatively.
+
+| Area | Can skip when changed alone | Keep building for |
+| --- | --- | --- |
+| Repository | Docs, root Markdown, TODO, tmp, GitHub workflows, editor and agent settings, diagnostics, dev and check scripts | Root dependency files, patches, workspace package manifests, TypeScript config and new tooling outside known exclusions |
+| Web | Standalone browser harnesses, test results, source Markdown and the selector test | Vite, entry HTML, public assets, build tools, Vercel configuration and the selector itself. Tailwind scans all source TS and TSX, including tests. |
+| Other apps | Classroom, document converter, Voxel server and board server implementation | Workspace manifests and `apps/game-server/src/gameVoiceToken.ts`, which both game frame builds read |
+| Packages | Game logic tests, unrelated observability code | Game logic source, observability's `logger.ts`, `error.ts` and `processLifecycle.ts`, and workspace manifests |
+| Supabase | SQL, migrations, config and standalone functions | `functions/_shared/` because AdminPage imports grades |
+| Games | Standalone test folders, docs, container settings and selected check tools | Game sources including hashed server files, frame build inputs, Voxel snapshot, inventory and verification tools. Even Voxel's `UPSTREAM.md` is verified. |
+
+### When adding or moving a build dependency
+
+Before merging a new import, copy step, release hash input or build script, check whether **a later change to that file alone** would trigger a deployment. The commit adding the import may build successfully just because the importer changed.
+
+1. Check the dependency and any files it reads against `affectsWeb`. If a rule skips them, add a narrow exception before that rule. Update the table above and add a regression case for the dependency changing alone.
+2. Run `node apps/web/tools/ignore-vercel-build.test.mjs` from the repository root. The Git tests cover multiple commits, moves and deletions. The Vite test introduces a transitive dependency through a lazy import.
+3. Verify the relevant production build. The [Vite guard](../apps/web/tools/vercel-inputs.mjs) runs during web and worker builds. It fails the build with the path of any repository module Vite parses that the selector would skip. It cannot run when Vercel already skipped a build. Check inputs outside that graph manually, including configuration, files read directly from disk, CSS scans, and the separate Rocket, Wobble and Voxel build scripts.
+
+To simulate Vercel locally from `apps/web`, run `VERCEL_GIT_PREVIOUS_SHA=$(git rev-parse HEAD^) node tools/ignore-vercel-build.mjs`. This checks the last committed change only. Exit 0 skips and 1 builds.
+
+The [ignored build step](https://vercel.com/docs/project-configuration/project-settings#ignored-build-step) can leave a canceled deployment in Vercel and consume deployment quota. It does not disable GitHub Actions or Railway. The first push adding the selector changes build inputs and should build. Check the next docs-only push for a skip and verify a subsequent web change still builds.
 
 ## Manual rollout checks
 

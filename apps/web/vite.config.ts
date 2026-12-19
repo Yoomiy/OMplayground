@@ -5,6 +5,7 @@ import react from "@vitejs/plugin-react";
 import type { Plugin } from "vite";
 import { defineConfig } from "vitest/config";
 import { developmentProxies } from "./tools/dev-proxy.ts";
+import { vercelInputs } from "./tools/vercel-inputs.mjs";
 
 const viteConfigDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -67,7 +68,7 @@ function voxelBrowserBoundary(report = false): Plugin {
 }
 
 export default defineConfig({
-  plugins: [voxelBrowserBoundary(true), react()],
+  plugins: [vercelInputs(), voxelBrowserBoundary(true), react()],
   test: {
     environment: "node",
     include: ["src/**/*.test.ts"],
@@ -85,7 +86,7 @@ export default defineConfig({
       ),
     },
   },
-  worker: { format: "es", plugins: () => [voxelBrowserBoundary()] },
+  worker: { format: "es", plugins: () => [vercelInputs(), voxelBrowserBoundary()] },
   build: {
     target: "es2022",
     rollupOptions: {

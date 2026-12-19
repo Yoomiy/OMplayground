@@ -9,6 +9,10 @@ For each configured HTTPS game service, the build installs that game's locked de
 - If the app frame does not signal ready within 25 seconds, the parent retries once with a fresh bridge and config check on Railway. A failed backup shows the normal retry screen. Manual retry starts over. Join and connection failures never trigger a frame switch.
 - During version skew, the app selects the matching Railway frame before mounting. Ordinary local development and unbundled web builds use the same fallback. To force Railway frames for both games, set `VITE_RAILWAY_GAME_FRAMES=1` and rebuild the web deployment. This switch cannot update tabs already open.
 
+## Changing frame build inputs
+
+When a frame starts importing, copying or hashing another file, follow the [web deployment dependency checklist](deployment-checks.md#when-adding-or-moving-a-build-dependency). The frame builds run separately from the web Vite graph. A backend-only edit can change a release ID and cause the app to fall back to Railway until the web build catches up.
+
 ## Verify a candidate
 
 1. From a clean checkout with Node 24 and root dependencies installed, run `npm run build:staging:web` with both service URLs set. If all three game workspaces are already installed and the Voxel release is restored, `node apps/web/tools/buildWithGameFrames.mjs` skips reinstalling dependencies.

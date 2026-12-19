@@ -1,5 +1,6 @@
 {
   "framework": "vite",
+  "ignoreCommand": "node tools/ignore-vercel-build.mjs",
   "installCommand": "npm --prefix ../.. ci --include=dev",
   "buildCommand": "npm --prefix ../.. run build:staging:web",
   "outputDirectory": "dist",
