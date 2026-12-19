@@ -49,6 +49,19 @@ Use the following rules for the first post-rollout comparison. Choose comparable
 3. **Other flows.** Count distinct affected accounts when identified and report anonymous events separately. Compare operation errors with matching server outcomes where possible. Keep social refresh errors separate from user actions, token issuance separate from admission, and persistence separate from render or playback.
 4. **Delivery quality.** Split by destination, deduplicate event IDs, inspect rate limiting, drops and clock skew. Compare raw counts alongside coverage. A decline in delivered errors alone cannot demonstrate improvement.
 
-After rollout, prioritize a local export analysis script for embedded launch outcomes and delivery quality. Include solo and board completion rates alongside unresolved counts and recovery durations. Defer extra success logging on high-volume social operations, durable client queues and a dashboard until the evidence warrants them.
+### Running the local report
+
+Run the [analysis script](../scripts/diagnostics-report.mjs) from the repository root with one or more Railway JSONL exports. Keep the raw exports outside the repository. The script reads local files in memory. In a terminal it shows a color summary sized to the window. Narrow windows use stacked rows. Use `--no-color` or set `NO_COLOR` for plain text. Piped or redirected output defaults to Markdown. Use `-H` to keep the readable layout when piping, `--json` for compact aggregates, or `-h` for help.
+
+```sh
+node scripts/diagnostics-report.mjs -H --width 80 /path/to/game-server.jsonl
+node scripts/diagnostics-report.mjs --json /path/to/game-server.jsonl
+node scripts/diagnostics-report.mjs /path/to/game-server.jsonl /path/to/classroom-server.jsonl > /tmp/diagnostics.md
+node scripts/diagnostics-report.test.mjs
+```
+
+Check deployment revisions, date boundaries and export limits first. Split capped exports into shorter windows. Include retry follow-up time. The report counts all supplied starts, including starts during follow-up. It deduplicates client event IDs per service. Avoid overlapping exports for old clients without IDs. Timing uses browser milestones and, for linked backups, original and final client timestamps. Unknown builds remain separate. Delays exceeding 30 seconds in either direction warrant inspection for clock skew or late delivery.
+
+Recovery rows only appear when the browser reported a recovery episode. A missing row cannot establish reliability. Inspect server logs separately to check admission and investigate anomalies. Defer extra success logging on high-volume social operations, durable client queues and a dashboard until the evidence warrants them.
 
 Update the table when instrumentation changes. Verify fields through ingestion and record production observations separately from the code contract.

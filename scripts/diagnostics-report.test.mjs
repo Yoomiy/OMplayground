@@ -1,0 +1,160 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  analyze,
+  report,
+  humanReport,
+  summary,
+} from "./diagnostics-report.mjs";
+const event = (attemptId, event, extra = {}) => ({
+  source: "client",
+  service: "game-server",
+  userId: "private-account",
+  context: {
+    attemptId,
+    event,
+    game: "example",
+    appAsset: "index-test.js",
+    ...extra,
+  },
+});
+function frame(id, stage, sec, parent) {
+  return {
+    ...event(id, null, {
+      appArea: "embedded-game",
+      fallbackOf: parent,
+      elapsedMs: stage === "started" ? 0 : 2000,
+    }),
+    message: "Embedded game startup " + stage,
+    clientTimestamp: new Date(sec * 1000).toISOString(),
+  };
+}
+const first = (rows) => [...analyze(rows).groups.values()][0];
+
+test("out of order fallback includes original wait and counts one launch", () => {
+  const rows = [
+    frame("b", "ready", 27, "a"),
+    frame("a", "failed", 25),
+    frame("b", "started", 25, "a"),
+    frame("a", "started", 0),
+  ];
+  const g = first(rows);
+  assert.deepEqual(
+    [g.starts, g.failed, g.rescued, g.backups, g.durations],
+    [1, 0, 1, 1, [27000]],
+  );
+  assert.equal(first(rows.slice(1)).unresolved, 1);
+  assert.equal(analyze(rows.slice(0, 3)).unlinkedBackups, 1);
+});
+test("manual retry is separate and delay is not terminal", () => {
+  const g = first([
+    event("a", "SOLO_STARTUP_STARTED"),
+    event("a", "SOLO_STARTUP_FAILED"),
+    event("b", "SOLO_STARTUP_STARTED", { retryOf: "a" }),
+    event("b", "SOLO_STARTUP_DELAYED"),
+    event("b", "SOLO_STARTUP_OBSERVED", {
+      elapsedMs: 40000,
+      startupMs: { save: 100, moduleStart: 10100 },
+    }),
+  ]);
+  assert.deepEqual(
+    [g.starts, g.retries, g.delayed, g.completed, g.failed, g.durations],
+    [2, 1, 1, 1, 1, [30000]],
+  );
+});
+test("board admission and render can be reversed, exits and missing starts stay separate", () => {
+  const r = analyze([
+    event("a", "BOARD_STARTUP_STARTED"),
+    event("a", "BOARD_STARTUP_RENDERED", { admittedMs: 200, renderedMs: 120 }),
+    event("b", "BOARD_STARTUP_STARTED"),
+    event("b", "BOARD_STARTUP_EXITED"),
+    event("c", "BOARD_STARTUP_RENDERED"),
+  ]);
+  const g = [...r.groups.values()][0];
+  assert.deepEqual(
+    [g.admissions, g.durations, g.exited, r.orphans],
+    [[200], [120], 1, 1],
+  );
+});
+test("credential replacement alone does not establish recovery", () => {
+  const rows = ["started", "waiting", "replacement", "unconfirmed"].map(
+    (status) =>
+      event("key", null, {
+        appArea: "recovery",
+        operation: "session_refresh",
+        status,
+      }),
+  );
+  assert.equal(first(rows.slice(0, 3)).unresolved, 1);
+  assert.equal(first(rows).unconfirmed, 1);
+});
+test("deduplicate per destination and omit raw user, attempt, message and route", () => {
+  const row = {
+    ...event("private-attempt", "BOARD_STARTUP_STARTED", {
+      route: "/secret-room",
+    }),
+    message: "Failed to fetch dynamically imported module: https://secret-host",
+    eventId: "x",
+    delivery: { failures: 2, rateLimited: 1 },
+    deliveryDelayMs: -40000,
+  };
+  const rows = [row, row, { ...row, service: "classroom-server" }];
+  const r = analyze(rows);
+  const s = r.services.get("game-server");
+  assert.deepEqual(
+    [s.clients, s.duplicates, s.failures, s.rateLimited, s.skewOrLate],
+    [1, 1, 2, 1, 1],
+  );
+  assert.equal(r.services.get("classroom-server").clients, 1);
+  assert.doesNotMatch(report(rows), /private-|secret-/);
+});
+test("missing IDs are retained and unknown builds remain separate", () => {
+  const row = {
+    source: "client",
+    service: "game-server",
+    message:
+      "Failed to fetch dynamically imported module: https://example.test",
+  };
+  const r = analyze([row, row]);
+  assert.equal(r.services.get("game-server").noId, 2);
+  assert.equal(r.imports.get("unknown").anonymous, 2);
+});
+
+test("human view wraps long labels at narrow widths without relying on color", () => {
+  const rows = [
+    event("private", "SOLO_STARTUP_STARTED", { game: "g".repeat(110) }),
+    event("private", "SOLO_STARTUP_OBSERVED", { elapsedMs: 24000 }),
+  ];
+  for (const width of [24, 40, 55, 56, 80, 90, 120]) {
+    const plain = humanReport(rows, { width });
+    const colored = humanReport(rows, { width, color: true });
+    assert.match(colored, /\x1b\[/);
+    assert.equal(colored.replace(/\x1b\[[0-9;]*m/g, ""), plain);
+    assert.ok(plain.split("\n").every((s) => s.length <= width));
+    assert.match(plain, /1 of 1 launches/);
+  }
+  assert.throws(() => humanReport(rows, { width: 0 }), /Width/);
+});
+test("recovery attempts stay separate from launch totals and JSON omits identifying details", () => {
+  const rows = [
+    event("attempt-secret", "BOARD_STARTUP_STARTED"),
+    event("b", null, {
+      appArea: "recovery",
+      operation: "session_refresh",
+      status: "started",
+    }),
+    event("b", null, {
+      appArea: "recovery",
+      operation: "session_refresh",
+      status: "recovered",
+      elapsedMs: 1250,
+    }),
+  ];
+  const out = humanReport(rows);
+  assert.match(out, /0 of 1 launches/);
+  assert.match(out, /session refresh/);
+  const data = summary(rows);
+  assert.equal(data.outcomes[1].medianMs, 1250);
+  assert.equal(data.outcomes[1].p95Ms, null);
+  assert.doesNotMatch(JSON.stringify(data), /private-account|attempt-secret/);
+});
