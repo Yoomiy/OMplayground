@@ -12,7 +12,7 @@ function config() {
 }
 
 describe("independent admin services", () => {
-  it("uses the native voxel read API and the separate classroom endpoint", async () => {
+  it("uses the native voxel read API without contacting classrooms", async () => {
     config();
     const fetchMock = vi.fn(async (url: string) => ({ ok: true, json: async () => stats(url.includes("classroom") ? "classroom-server" : url.includes("voxel") ? "voxel-server" : "game-server") }));
     vi.stubGlobal("fetch", fetchMock);
@@ -20,17 +20,14 @@ describe("independent admin services", () => {
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
       "https://game.example/api/admin/stats",
       "https://voxel.example/api/voxel/admin-stats",
-      "https://classroom.example/api/admin/stats"
     ]);
     const calls = vi.mocked(fetch).mock.calls;
     expect(calls[1][1]).toMatchObject({ method: "POST", body: "{}", headers: { Authorization: "Bearer admin-token", "Content-Type": "application/json" } });
     expect(calls[0][1]?.method).toBe("GET");
-    expect(calls[2][1]?.method).toBe("GET");
-    expect(result.classroom?.service).toBe("classroom-server");
     expect(result.voxel?.socketEventsPerSecond).toBeUndefined();
   });
 
-  it("keeps healthy classroom stats when voxel configuration is missing and a game fetch fails", async () => {
+  it("avoids classroom requests when voxel configuration is missing and a game fetch fails", async () => {
     config();
     vi.stubEnv("VITE_VOXEL_RUNTIME_SERVER_URL", "");
     const fetchMock = vi.fn(async (url: string) => {
@@ -38,8 +35,8 @@ describe("independent admin services", () => {
       return { ok: true, json: async () => stats("classroom-server") };
     });
     vi.stubGlobal("fetch", fetchMock);
-    expect(await fetchFederatedAdminStats("token")).toEqual({ game: null, voxel: null, classroom: stats("classroom-server") });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(await fetchFederatedAdminStats("token")).toEqual({ game: null, voxel: null });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("isolates rejected authorization and wrong-service or malformed responses", async () => {
@@ -48,6 +45,6 @@ describe("independent admin services", () => {
       ok: !url.includes("game.example"),
       json: async () => url.includes("voxel") ? stats("minecraft-server") : { ...stats("classroom-server"), rooms: null }
     })));
-    expect(await fetchFederatedAdminStats("token")).toEqual({ game: null, voxel: null, classroom: null });
+    expect(await fetchFederatedAdminStats("token")).toEqual({ game: null, voxel: null });
   });
 });

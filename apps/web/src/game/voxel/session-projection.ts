@@ -1,3 +1,5 @@
+import type { HudState } from "@playground/voxel-runtime";
+
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 export type SessionProjection = Readonly<{
   id: string;
@@ -63,4 +65,16 @@ export function currentPresence(
     session.presenceUntil > now
     ? session.connected
     : [];
+}
+
+// The HUD publishes continuously, while connection recovery is edge-triggered.
+export function watchHudConnection(disconnect: () => void) {
+  let previous: HudState["status"] | undefined;
+  return (status: HudState["status"]) => {
+    if (previous === status) return;
+    previous = status;
+    if (status === "connecting" || status === "error") {
+      disconnect();
+    }
+  };
 }

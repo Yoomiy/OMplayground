@@ -1,3 +1,5 @@
+import { roomActivity } from "@playground/game-logic";
+import { useRoomActivity } from "@/lib/playgroundActivity";
 import { createBoardStartup } from "@/utils/flowDiagnostics";
 import { RecessEndedContext } from "@/components/Protected";
 import { watchRoomSession } from "@/lib/roomSessionSnapshot";
@@ -151,6 +153,19 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
   const [rematchClosed, setRematchClosed] = useState<RematchClosure | null>(null);
   const [rematch, setRematch] = useState<RematchState | null>(null);
   const [endOverlay, setEndOverlay] = useState<EndOverlay | null>(null);
+  const [idle, setIdle] = useState(true);
+  const [boardReady, setBoardReady] = useState<boolean>();
+  const onBoardStartup = useCallback((game: string, loaded: boolean) => {
+    setBoardReady(loaded);
+    startup.board(game, loaded);
+  }, [startup]);
+  useRoomActivity(
+    participationMode === "joining" && canRetryConnection ? "failed" :
+    participationMode === "joining" || !gameKey ? undefined :
+    boardReady === undefined ? "loading" :
+    !boardReady ? "failed" :
+    roomActivity({ observer: isChildSpectator, paused: paused && !idle, waiting: idle, ended: !!endOverlay })
+  );
   const [toast, setToast] = useState<string | null>(null);
   const [roomIsOpen, setRoomIsOpen] = useState<boolean | null>(null);
   const [updatingVisibility, setUpdatingVisibility] = useState(false);
@@ -253,10 +268,12 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
           roster?: RoomPlayer[];
           missingPlayers?: RoomPlayer[];
           paused?: boolean;
+          idle?: boolean;
           canResume?: boolean;
           rematch?: RematchState | null;
           rematchClosed?: RematchClosure | null;
         }) => {
+          setIdle(payload.idle !== false);
           if (payload?.gameKey) {
             setGameKey(payload.gameKey);
           }
@@ -774,7 +791,7 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
             }
           >
             <LazyGameBoard
-              onStartup={startup.board}
+              onStartup={onBoardStartup}
               gameKey={gameKey}
               boardProps={{
                 gameState,

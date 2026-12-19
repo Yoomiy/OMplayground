@@ -1,3 +1,4 @@
+import { soloActivity } from "./playgroundActivity";
 import { feedbackRecorder } from "@/utils/feedbackHistory";
 import { createCorrelationId } from "@/utils/correlation";
 import { chunkErrorContext, appEntryAsset } from "@/utils/appAsset";
@@ -34,6 +35,8 @@ export function createSoloStartup(game: string, mode: Mode, retryOf?: string) {
       clearTimeout(timer);
     }
     try {
+      if (outcome === "observed" || outcome === "failed" || outcome === "started")
+        soloActivity(game, outcome === "observed" ? "playing" : outcome === "failed" ? "failed" : "loading");
       const failure = failedAsset ? { failedAsset, assetStatus: undefined } : failedFrameAsset(frame);
       if (outcome !== "started") record(`solo_${outcome}`, { ...identity, stage, code, asset: failure?.failedAsset, status: failure?.assetStatus });
       reportTelemetry({

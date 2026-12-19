@@ -3,7 +3,6 @@ import type { Server } from "socket.io";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Logger } from "pino";
 import { createLogger, type ServiceName } from "./logger";
-import { logError } from "./error";
 import {
   correlationMiddleware,
   createHttpLogger,
@@ -36,6 +35,7 @@ export function initObservability(
   options: {
     service: ServiceName;
     supabaseAdmin: SupabaseClient | null;
+    connectionCount?: () => number;
     listRooms: () => Array<{
       sessionId: string;
       gameType: string;
@@ -44,7 +44,6 @@ export function initObservability(
     voiceStats?: () => Promise<
       import("./statsCollector").VoiceStats | undefined
     >;
-    onAdminStatsQuery?: () => Promise<void>;
     logger?: Logger;
     stats?: StatsCollector;
     skipCorrelation?: boolean;
@@ -76,18 +75,10 @@ export function initObservability(
     "/api/admin/stats",
     requireAdmin({ supabaseAdmin: options.supabaseAdmin }),
     async (_req, res) => {
-      if (options.onAdminStatsQuery) {
-        try {
-          await options.onAdminStatsQuery();
-        } catch (err) {
-          logger.error({
-            message: "onAdminStatsQuery failed",
-            err: logError(err),
-          });
-        }
-      }
       const voice = options.voiceStats ? await options.voiceStats() : undefined;
-      res.json(stats.snapshot(options.listRooms, voice));
+      const snapshot = stats.snapshot(options.listRooms, voice);
+      if (options.connectionCount) snapshot.activeConnections = options.connectionCount();
+      res.json(snapshot);
     },
   );
 

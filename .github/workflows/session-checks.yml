@@ -51,10 +51,19 @@ jobs:
           --workspace @playground/web
       - run: npm test --workspace @playground/game-logic -- --runInBand recessSchedule
       - run: npm test --workspace @playground/game-server -- --runInBand recessEnd lifecycle leaveRoom
-      - run: npm test --workspace @playground/web -- src/lib/recessAccess.test.ts src/lib/realtimeRefresh.test.ts
+      - run: npm test --workspace @playground/web -- src/lib/recessAccess.test.ts src/lib/realtimeRefresh.test.ts src/lib/playgroundActivity.test.ts src/lib/adminStats.test.ts src/lib/soloStartup.test.ts src/lib/gameNavigation.test.ts src/game/voxel/session-projection.test.ts
         env:
           VITE_SUPABASE_URL: https://school.invalid
           VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_fixture
+      - name: Playground analytics SQL contract
+        env:
+          PGPASSWORD: postgres
+        run: |
+          {
+            echo 'BEGIN;'
+            sed '/^-- MIGRATION$/r supabase/migrations/20261219120000_playground_analytics.sql' supabase/tests/playground-analytics.sql
+            echo 'ROLLBACK;'
+          } | psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres
       - run: npm run build:shared --workspace @playground/voxel-server
       - run: node --import=tsx --test apps/voxel-server/tests/school-access.test.ts apps/voxel-server/tests/school-control.test.ts
       - run: node --import=tsx --test apps/voxel-server/tests/postgres/game-save-retention.test.ts

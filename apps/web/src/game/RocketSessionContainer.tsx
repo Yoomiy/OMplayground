@@ -1,3 +1,5 @@
+import { roomActivity } from "@playground/game-logic";
+import { useRoomActivity } from "@/lib/playgroundActivity";
 import { rematchEndMessage } from "@/lib/rematchPresentation";
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -40,6 +42,12 @@ export function RocketSessionContainer({ sessionId, backHref = '/home', backLabe
   };
   const waiting = view?.phase === 'waiting';
   const ended = view?.phase === 'ended';
+  useRoomActivity(
+    game.startupStage === "failed" ? "failed" :
+    game.admitted && view ? roomActivity({
+      observer: view.observer, paused: view.paused, waiting: waiting || view.pending, ended
+    }) : undefined
+  );
   const humans = view?.players.filter(player => player.kind === 'human').length ?? 0;
   const bots = view?.players.filter(player => player.kind === 'bot').length ?? 0;
   const active = humans + bots;

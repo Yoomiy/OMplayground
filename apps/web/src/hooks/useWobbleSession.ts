@@ -44,6 +44,7 @@ export function useWobbleSession(sessionId: string, backHref: string) {
   const invitationCode = params.get("invite") ?? undefined;
   const participation = params.get("mode") === "player" ? "player" : "observer";
   const [config, setConfig] = useState<WobbleConfig | null>(null);
+  const [admitted, setAdmitted] = useState(false);
   const [view, setView] = useState<WobbleView | null>(null);
   const [ended, setEnded] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -91,6 +92,7 @@ export function useWobbleSession(sessionId: string, backHref: string) {
     let reconnectBegan = 0;
     let terminal = false;
     let viewReceived = false;
+    setAdmitted(false);
     setView(null);
     setEnded(false);
     setError(null);
@@ -264,6 +266,7 @@ export function useWobbleSession(sessionId: string, backHref: string) {
         startup.live();
         reconnectBegan = 0;
         setError(null);
+        setAdmitted(true);
         setView(message.state);
         setStatus("");
         if (
@@ -296,6 +299,7 @@ export function useWobbleSession(sessionId: string, backHref: string) {
         } else setError(wobbleError(message.code));
       }
       if (message.kind === "disconnected" && !terminal) {
+        setAdmitted(false);
         reconnectBegan ||= Date.now();
         startup.joining();
         setStatus("החיבור נקטע. מתחבר מחדש…");
@@ -413,6 +417,7 @@ export function useWobbleSession(sessionId: string, backHref: string) {
     bridgeId,
     src,
     startupStage,
+    admitted,
     frameReady: startupStage === "live",
     view: mountedAttempt === bridgeId ? view : null,
     ended,

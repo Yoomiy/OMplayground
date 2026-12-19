@@ -41,7 +41,7 @@ packages/game-logic | packages/observability
 supabase/migrations
 ```
 
-Key frontend entry points: `GameSessionContainer` + `BOARD_REGISTRY`, `game/voxel/VoxelSessionContainer`, `SoloGameContainer`, `usePresence`, `AdminPage`, `TeacherPage`. The old NOA/Babylon client/container/socket hook and Minecraft backend workspace have been removed. Classroom error reports use the classroom service; admin stats independently query game, voxel and classroom services.
+Key frontend entry points: `GameSessionContainer` + `BOARD_REGISTRY`, `game/voxel/VoxelSessionContainer`, `SoloGameContainer`, `usePresence`, `AdminPage`, `TeacherPage`. The old NOA/Babylon client/container/socket hook and Minecraft backend workspace have been removed. Classroom error reports use the classroom service; the [Playground dashboard](docs/playground-analytics.md) reads scoped analytics and game/voxel health. Classroom attendance and operational data stay separate.
 
 ---
 
@@ -205,7 +205,7 @@ Add games: `.cursor/skills/playground-add-game/SKILL.md`.
 
 **Teacher:** `TeacherPage` lists sessions and observes via `/play/:sessionId`; the voxel adapter provides capability-checked observation/play, teleport, room controls and persisted moderation.
 
-**Admin:** `AdminPage` — kid CRUD, CSV import (`import-bulk-kids` Edge Function), games, recess, reports, `audit_log`, live stats tab (`AdminStatsSection`), operations RPCs.
+**Admin:** `AdminPage` — kid CRUD, CSV import (`import-bulk-kids` Edge Function), games, recess, reports, `audit_log`, Playground analytics tab (`AdminStatsSection`), operations RPCs.
 
 ---
 

@@ -1,9 +1,11 @@
+import { roomActivity } from "@playground/game-logic";
+import { useRoomActivity } from "@/lib/playgroundActivity";
 import type { DiagnosticDetail } from "@playground/voxel-runtime";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { HudState, VoxelRuntime } from "@playground/voxel-runtime";
 import type { LifecycleAction, VoxelApi, StaffCommand } from "./session-api";
 import { admissionMessage, VoxelApiError } from "./session-api";
-import { currentPresence } from "./session-projection";
+import { currentPresence, watchHudConnection } from "./session-projection";
 import type { SessionProjection } from "./session-projection";
 import "./voxel-session.css";
 import { VoxelModeration } from "./VoxelModeration";
@@ -59,6 +61,7 @@ export function VoxelSurface(props: VoxelSurfaceProps) {
     callbacks = useRef(props);
   callbacks.current = props;
   const [browser, setBrowser] = useState<BrowserModule | null>(null),
+    [online, setOnline] = useState(false),
     [hud, setHud] = useState<HudState | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null),
     [mountError, setMountError] = useState<string | null>(null);
@@ -159,6 +162,7 @@ export function VoxelSurface(props: VoxelSurfaceProps) {
     let pending: HudState | null = null,
       delivered: HudState | null = null,
       timer: ReturnType<typeof setTimeout> | null = null;
+    setOnline(false);
     setHud(null);
     moderationLock.current = null;
     setModerationBusy(false);
@@ -194,7 +198,11 @@ export function VoxelSurface(props: VoxelSurfaceProps) {
         renderScale: matchMedia("(pointer: coarse)").matches ? 0.75 : 1,
         renderHz: matchMedia("(pointer: coarse)").matches ? 30 : 60,
         autoEnter: true,
-        onSessionConnected: () => callbacks.current.onSessionConnected?.(),
+        onSessionConnected: () => {
+          if (abort.signal.aborted) return;
+          setOnline(true);
+          callbacks.current.onSessionConnected?.();
+        },
         onSessionProjection: (value) => callbacks.current.onSessionProjection?.(value),
         onChatChanged: () => {
           if (!abort.signal.aborted)
@@ -237,9 +245,12 @@ export function VoxelSurface(props: VoxelSurfaceProps) {
         module.ITEM_LABELS,
         root.current,
       );
+      const observeStatus = watchHudConnection(() => {
+        setOnline(false);
+        callbacks.current.onSessionDisconnected?.();
+      });
       unsubscribe = instance.subscribe((state) => {
-        if ((state.status === "connecting" || state.status === "error") && pending?.status !== state.status)
-          callbacks.current.onSessionDisconnected?.();
+        observeStatus(state.status);
         pending = state;
         if (
           !delivered ||
@@ -315,6 +326,16 @@ export function VoxelSurface(props: VoxelSurfaceProps) {
     hud?.lifecycle === "ended" ||
     errorCode === "SESSION_ENDED" ||
     session?.status === "completed";
+  useRoomActivity(
+    terminal ? "finished" :
+    mountError || errorCode || hud?.status === "error" ? "failed" :
+    online && hud ? roomActivity({
+      observer: hud.role === "observer",
+      paused: hud.status === "paused",
+      waiting: hud.status !== "playing",
+      ended: terminal,
+    }) : undefined
+  );
   useEffect(() => {
     if (terminal) {
       setHelp(false);

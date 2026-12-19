@@ -23,7 +23,11 @@ test('runtime-only changes select the affected service and unrelated work select
     ['apps/web/src/hooks/useRocketSession.ts', 'rocket'],
     ['games/wobble-rush/src/platform/room.ts', 'wobble'],
   ]) {
-    assert.deepEqual(selectChecks([file]), { ...none, [check]: true }, file);
+    const producer = file.includes("Session");
+    assert.deepEqual(selectChecks([file]), { ...none, platform: producer, [check]: true }, file);
   }
-  assert.deepEqual(selectChecks(['apps/web/src/game/SoloGameContainer.tsx', 'docs/README.md']), none);
+  assert.deepEqual(selectChecks(['docs/README.md']), none);
+  for (const file of ['game/SoloGameContainer.tsx','game/voxel/VoxelSurface.tsx','game/lazyBoards.tsx',
+    'game/GameSessionContainer.tsx','lib/soloStartup.ts','lib/activityQueue.ts','lib/playgroundReports.ts','components/AdminStatsSection.tsx'])
+    assert.equal(selectChecks(['apps/web/src/'+file]).platform,true,file);
 });

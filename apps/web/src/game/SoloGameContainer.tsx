@@ -216,23 +216,6 @@ function SoloGameSession({ gameKey }: { gameKey?: string }) {
     };
   }, [gameKey, user?.id, lookup, hasEntry]);
 
-  useEffect(() => {
-    if (hasStarted && gameKey) {
-      void (async () => {
-        try {
-          const { error } = await supabase.rpc("increment_game_launch", { p_game_url: gameKey });
-          if (error) {
-            console.error("Failed to increment game launch stats:", error);
-            reportCaughtError("Solo game launch statistic failed", error, { appArea: "solo-game", operation: "launch-stat" });
-          }
-        } catch (e) {
-          console.error("Failed to increment game launch stats:", e);
-          reportCaughtError("Solo game launch statistic failed", e, { appArea: "solo-game", operation: "launch-stat" });
-        }
-      })();
-    }
-  }, [hasStarted, gameKey]);
-
   const queue = useMemo(() => createSoloSaveQueue({
     diagnostics: {
       persistence: (operation, reason) => createRecoveryTracker(operation, { game: key, reason }),

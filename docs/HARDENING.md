@@ -36,9 +36,8 @@ Contributor requirements and the new-feature checklist live in
 ## Admin stats (app-level)
 
 - `GET /api/admin/stats` per server — requires `admin_profiles` bearer JWT.
-- **On-Demand Live Flushing**: When `/api/admin/stats` is requested, the servers run `onAdminStatsQuery` to flush all active rooms' in-memory launches and FPS telemetry to the database before returning the stats snapshot.
-- **Polling Optimization**: The Admin UI pauses polling `/api/admin/stats` requests when the tab is hidden, preventing background tabs from generating redundant REST requests and database writes.
-- **Historical stats**: Admin UI displays a grid of catalog games with aggregated launch counts and details on player history/multiplayer sessions.
+- The [Playground dashboard](playground-analytics.md) uses administrator-only database reports. Its health view requests read-only game and voxel snapshots on demand. Connecting to a classroom does not count as a Playground visit.
+- Collection batches activity transitions and sends a checkpoint after about five minutes of unchanged activity. Automatic report refreshes stop in hidden tabs.
 
 ## Audit trail
 

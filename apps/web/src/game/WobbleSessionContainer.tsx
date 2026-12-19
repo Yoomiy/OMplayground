@@ -1,3 +1,5 @@
+import { roomActivity } from "@playground/game-logic";
+import { useRoomActivity } from "@/lib/playgroundActivity";
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Maximize, Minimize, MessageCircle, Pause, Play, Square, Users } from 'lucide-react';
@@ -66,6 +68,12 @@ export function WobbleSessionContainer({ sessionId, backHref = '/home', backLabe
   const configure = (change: Partial<{ courseId: string; mode: 'race' | 'cup'; remix: boolean }>) => {
     if (view) game.control({ action: 'configure', courseId: view.courseId, mode: view.mode, remix: view.remix, ...change });
   };
+  useRoomActivity(
+    game.startupStage === "failed" ? "failed" :
+    game.admitted && view ? roomActivity({
+      observer: view.observer, paused: view.paused, waiting: lobby || view.pending, ended: finish || view.ended
+    }) : undefined
+  );
   const overlay = !view || !!game.error || lobby || finish || view.paused || view.ended;
   return <div ref={root} className="flex h-[100dvh] flex-col gap-2 bg-slate-50 p-2 text-slate-900 dark:bg-slate-950 dark:text-white sm:p-3" dir="rtl">
     <header className={desktopPanelClass('flex flex-wrap items-center gap-2 px-3 py-2', { backdropBlur: false })}>

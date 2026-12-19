@@ -36,3 +36,4 @@ export function registeredGameKeys(): string[] {
   return Object.keys(registry);
 }
 export * from "./rematch";
+export * from "./playgroundActivity";

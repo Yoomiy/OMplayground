@@ -1,4 +1,5 @@
-import { createContext, useEffect, useState, type ReactNode } from "react";
+import { trackPlayground } from "@/lib/playgroundActivity";
+import { useLayoutEffect, createContext, useEffect, useState, type ReactNode } from "react";
 import { CircleCheck, Clock, RefreshCw } from "lucide-react";
 import { Navigate, useLocation } from "react-router-dom";
 import { useAuth } from "@/hooks/useAuth";
@@ -82,6 +83,11 @@ function homeForRole(role: PlaygroundRole): string {
   return "/home";
 }
 
+function PlaygroundTracking({ kid, path }: { kid: string; path: string }) {
+  useLayoutEffect(() => trackPlayground(kid, path), [kid, path]);
+  return null;
+}
+
 export function Protected({
   children,
   allowedRoles,
@@ -140,6 +146,7 @@ export function Protected({
   }
   return (
     <>
+      {result.role === "kid" && <PlaygroundTracking kid={user.id} path={location.pathname} />}
       <RecessEndedContext.Provider value={closeRecess}>{children}</RecessEndedContext.Provider>
       {reopenedAt !== null && <RecessReopenedNotice key={reopenedAt} reopenedAt={reopenedAt} />}
       {result.role === "kid" && result.expiresAt !== undefined && (

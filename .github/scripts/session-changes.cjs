@@ -11,11 +11,19 @@ const sharedPaths = [
   /^\.github\/(workflows\/session-checks\.yml$|scripts\/session-changes\.)/,
 ];
 
+// Changes on either side of the Playground producer/report boundary need the
+// PostgreSQL and web contracts, even if they do not affect the other runtimes.
+const analyticsPaths = [
+  /^apps\/web\/src\/lib\/(activityQueue|playgroundActivity|playgroundReports|adminStats|soloStartup|gameNavigation)\./,
+  /^apps\/web\/src\/(components\/AdminStatsSection|pages\/AdminPage|game\/(lazyBoards|SoloGameContainer|.*SessionContainer|voxel\/(VoxelSurface|session-projection))|hooks\/use(Rocket|Wobble)Session)\./,
+  /^supabase\/tests\/playground-analytics\.sql$/,
+];
+
 function selectChecks(files) {
   const shared = files.some(file => sharedPaths.some(pattern => pattern.test(file)));
   return {
     voxel: files.some(file => /^(games\/voxel\/|apps\/voxel-server\/|apps\/web\/src\/game\/voxel\/|\.github\/workflows\/voxel\.yml$)/.test(file)),
-    platform: shared || files.some(file => file.startsWith('apps/game-server/')),
+    platform: shared || files.some(file => file.startsWith('apps/game-server/') || analyticsPaths.some(pattern => pattern.test(file))),
     rocket: shared || files.some(file => /^(games\/rocket-arena\/|apps\/web\/src\/(game\/Rocket|hooks\/useRocket|lib\/rocketProtocol))/.test(file)),
     wobble: shared || files.some(file => /^(games\/wobble-rush\/|apps\/web\/src\/(game\/Wobble|hooks\/useWobble|lib\/wobbleProtocol))/.test(file)),
   };

@@ -94,29 +94,6 @@ import { RoomMembershipQueue } from "./roomMembershipQueue";
 import { KeyedSingleFlight } from "./keyedSingleFlight";
 import { createGameVoiceToken, GameVoiceConfigError } from "./gameVoiceToken";
 
-import { recordLaunch, flushLaunches } from "./launchTracker";
-
-async function persistLaunches(supabase: any, sessionId: string, keepSession = false) {
-  const records = flushLaunches(sessionId, keepSession);
-  for (const record of records) {
-    try {
-      const { error } = await supabase.rpc("increment_game_launch_server", {
-        p_kid_id: record.userId,
-        p_game_url: record.gameUrl,
-        p_amount: record.count
-      });
-      if (error) throw error;
-    } catch (e) {
-      logger.error({
-        message: "Failed to persist launch stats for user",
-        userId: record.userId,
-        protocol: "internal",
-        err: logError(e)
-      });
-    }
-  }
-}
-
 const PORT = Number(process.env.PORT ?? 8080);
 /** localhost vs 127.0.0.1 are different origins — allow both for local Vite */
 const CORS_ORIGIN =
@@ -283,20 +260,14 @@ const supabaseAdmin =
 const observability = initObservability(app, io, {
   service: "game-server",
   supabaseAdmin,
+  connectionCount: () => [...io.sockets.sockets.values()].filter(({data}) =>
+    !data.classroomDrawing && !data.classroomBoardCapability && !data.classroomDelegate).length,
   listRooms: () =>
-    listRooms().map((room) => ({
+    listRooms().filter(room => !isClassroomDrawingRoom(room)).map((room) => ({
       sessionId: room.sessionId,
       gameType: room.gameKey,
       playerCount: connectedPlayers(room).length
     })),
-  onAdminStatsQuery: async () => {
-    if (supabaseAdmin) {
-      const activeRooms = listRooms();
-      for (const room of activeRooms) {
-        await persistLaunches(supabaseAdmin, room.sessionId, true);
-      }
-    }
-  }
 });
 logger = observability.logger;
 stats = observability.stats;
@@ -644,6 +615,7 @@ io.on("connection", (socket) => {
       roster,
       missingPlayers: missingPlayers(room),
       paused: room.paused,
+      idle: isRoomIdle(room),
       canResume: room.paused && !isRoomIdle(room),
       rematchClosed: room.rematchClosed ?? null,
       rematch: room.rematch
@@ -942,7 +914,6 @@ io.on("connection", (socket) => {
       if (!applied) return;
       const live = getRoom(sessionId);
       if (!live || (live === room && live.round === round)) notify();
-      void persistLaunches(db, sessionId);
     });
     await pendingCompletions.flush(sessionId);
     return applied;
@@ -1320,7 +1291,6 @@ io.on("connection", (socket) => {
           return;
         }
         const wasActiveBeforeJoin = room.hasBeenActive;
-        const wasIdle = isRoomIdle(room);
         const playerCountBeforeJoin = room.players.size;
         const alreadySeated = room.players.has(userId);
         const alreadyRostered = room.roster.some((player) => player.userId === userId);
@@ -1410,15 +1380,6 @@ io.on("connection", (socket) => {
           await leaveRoom(sessionId);
           reply?.({ ok: false, error: completedRoomError });
           return;
-        }
-        if (!alreadySeated && !classroomRoomCode && !isRoomIdle(room)) {
-          if (wasIdle) {
-            for (const p of room.players.values()) {
-              recordLaunch(sessionId, p.userId, room.gameKey);
-            }
-          } else {
-            recordLaunch(sessionId, userId, room.gameKey);
-          }
         }
         if (socket.connected && gameKey === "drawing") {
           serveCanonicalDrawing(room, "join");
@@ -2181,9 +2142,6 @@ io.on("connection", (socket) => {
             reply?.({ ok: false, error: completedRoomError });
             return;
           }
-          for (const player of room.players.values()) {
-            recordLaunch(sessionId, player.userId, room.gameKey);
-          }
           emitSnapshot(room);
           reply?.({ ok: true });
         });
@@ -2548,9 +2506,6 @@ io.on("connection", (socket) => {
         gameState: before?.state,
         peakPlayerCount: before?.peakPlayerCount
       });
-      if (result.roomEmpty) {
-        void persistLaunches(supabaseAdmin, sessionId);
-      }
       if (room && !room.paused && room.hasBeenActive && !room.module.isTerminal(room.state) && room.players.size < room.minPlayers) {
         room.paused = true;
         room.rematch = undefined;
@@ -2716,8 +2671,22 @@ const challengeCleanupTimer = setInterval(() => {
   })(), "CHALLENGE_CLEANUP_FAILED");
 }, 60_000);
 challengeCleanupTimer.unref();
+// Share the existing scheduler. One daily request per process, with a bounded
+// retry and a database lock for rolling deploys. 02:00 UTC is after local midnight.
+let nextAnalyticsRun = 0;
 const cleanupTimer = setInterval(() => {
   if (!supabaseAdmin) return;
+  const now = Date.now();
+  if (now >= nextAnalyticsRun) {
+    nextAnalyticsRun = now + 60 * 60_000;
+    observeBackgroundTask(logger, (async () => {
+      const { error } = await supabaseAdmin.rpc("maintain_playground_analytics");
+      if (error) throw error;
+      const tomorrow = new Date(now);
+      tomorrow.setUTCHours(26, 0, 0, 0);
+      nextAnalyticsRun = tomorrow.getTime();
+    })(), "PLAYGROUND_ANALYTICS_MAINTENANCE_FAILED");
+  }
   observeBackgroundTask(
     logger,
     cleanupGameSaves(supabaseAdmin),
@@ -2745,7 +2714,6 @@ installProcessLifecycle({
         // drawing state, so the shutdown path does not need socket-local
         // drawing predicates.
         await persistCanonicalDrawing(room, "shutdown", {}, true);
-        await persistLaunches(supabaseAdmin, room.sessionId, true);
       }));
       const failed = flushes.filter((result) => result.status === "rejected").length;
       if (failed) logger.error({ message: "Shutdown persistence flush incomplete", context: { event: "SHUTDOWN_FLUSH_FAILED", failedRooms: failed } });

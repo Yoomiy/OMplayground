@@ -2,6 +2,10 @@
 
 Updated 2026-10-21. Audience: future agents evaluating and integrating multiplayer games into The Playground.
 
+## Playground analytics integration
+
+Follow the [activity producer contract](playground-analytics.md#keeping-integration-in-sync). Verify admission, waiting, play, spectators, disconnects and completed rounds using the same state transitions as the game. Exclude every classroom-owned session and update the registration tests when adding a runtime.
+
 ## Scope and decision status
 
 This guide records the recommended integration direction discussed with the operator. It is a planning and acceptance guide, not evidence that the proposed infrastructure exists. Read `ARCHITECTURE.md`, the actual source, and applicable repository instructions before implementation. Follow the user's authorized scope: documentation or evaluation requests do not authorize code changes, production deployment, migrations, or catalog activation.

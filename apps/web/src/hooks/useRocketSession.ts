@@ -29,6 +29,7 @@ export function useRocketSession(sessionId: string, backHref: string) {
   const [params] = useSearchParams();
   const invitationCode = params.get("invite") ?? undefined;
   const participation = params.get("mode") === "player" ? "player" : "observer";
+  const [admitted, setAdmitted] = useState(false);
   const [view, setView] = useState<RocketView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState("טוען משחק…");
@@ -77,6 +78,7 @@ export function useRocketSession(sessionId: string, backHref: string) {
     let reconnectBegan = 0;
     let terminal = false;
     let connected = false;
+    setAdmitted(false);
     setView(null);
     setError(null);
     setStatus("טוען משחק…");
@@ -226,6 +228,7 @@ export function useRocketSession(sessionId: string, backHref: string) {
         clearTimeout(retryTimer);
         terminal = message.state.phase === "ended";
         setError(null);
+        setAdmitted(true);
         setView(message.state);
         setStatus("");
       }
@@ -285,6 +288,7 @@ export function useRocketSession(sessionId: string, backHref: string) {
         } else setError(rocketError(message.code));
       }
       if (message.kind === "disconnected") {
+        setAdmitted(false);
         connected = false;
         if (terminal) setView((previous) => (previous ? { ...previous, canRematch: false } : null));
         else if (!scheduleReconnect()) startup.fail(new EmbeddedGameError("CONNECTION_FAILED"));
@@ -402,6 +406,7 @@ export function useRocketSession(sessionId: string, backHref: string) {
     bridgeId,
     src,
     startupStage,
+    admitted,
     frameReady: startupStage === "live",
     view: mountedAttempt === bridgeId ? view : null,
     error: (startupState?.attempt === bridgeId ? error : null) ?? service.error,

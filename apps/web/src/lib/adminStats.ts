@@ -1,4 +1,3 @@
-import { getClassroomServerUrl } from "./classroomServerUrl";
 import { getVoxelRuntimeUrl } from "./voxelRuntimeUrl";
 
 export interface RoomStat {
@@ -10,7 +9,7 @@ export interface RoomStat {
 }
 
 export interface ServiceStats {
-  service: "game-server" | "voxel-server" | "classroom-server";
+  service: "game-server" | "voxel-server";
   activeConnections: number;
   activeRoomsCount: number;
   socketEventsPerSecond?: number;
@@ -56,14 +55,12 @@ async function fetchServiceStats(
 export interface FederatedStats {
   game: ServiceStats | null;
   voxel: ServiceStats | null;
-  classroom: ServiceStats | null;
 }
 
 export async function fetchFederatedAdminStats(token: string): Promise<FederatedStats> {
-  const [game, voxel, classroom] = await Promise.all([
+  const [game, voxel] = await Promise.all([
     fetchServiceStats(gameServerUrl, token, "game-server"),
     fetchServiceStats(getVoxelRuntimeUrl, token, "voxel-server"),
-    fetchServiceStats(getClassroomServerUrl, token, "classroom-server")
   ]);
-  return { game, voxel, classroom };
+  return { game, voxel };
 }

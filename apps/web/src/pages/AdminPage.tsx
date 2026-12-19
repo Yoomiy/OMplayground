@@ -135,7 +135,7 @@ const adminSections: { id: AdminSection; label: string }[] = [
   { id: "import", label: "ייבוא" },
   { id: "games", label: "קטלוג משחקים" },
   { id: "schedule", label: "לוח הפסקות" },
-  { id: "stats", label: "סטטיסטיקות" },
+  { id: "stats", label: "נתוני המגרש" },
   { id: "feedback", label: "משובי בטא 🐛" },
   { id: "operations", label: "תפעול" },
   { id: "audit", label: "יומן" }
@@ -171,6 +171,7 @@ export function AdminPage() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [statsKid, setStatsKid] = useState<string>();
   const [activeSection, setActiveSection] = useState<AdminSection>("moderation");
   const [editingKid, setEditingKid] = useState<KidRow | null>(null);
   const [reportStatusFilter, setReportStatusFilter] = useState<"all" | "pending" | "reviewed">("all");
@@ -882,7 +883,7 @@ export function AdminPage() {
                   ? "bg-gradient-to-r from-violet-500 to-indigo-500 text-white shadow-sm"
                   : "text-slate-700 dark:text-white/70 hover:bg-slate-100 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white"
               }`}
-              onClick={() => setActiveSection(section.id)}
+              onClick={() => { setStatsKid(undefined); setActiveSection(section.id); }}
             >
               {section.label}
             </button>
@@ -1511,12 +1512,10 @@ export function AdminPage() {
                     נוצר: {new Date(editingKid.created_at).toLocaleString("he-IL")} · עודכן:{" "}
                     {new Date(editingKid.updated_at).toLocaleString("he-IL")}
                   </p>
-                  <p className="text-xs text-slate-500 dark:text-white/50">
-                    נראה לאחרונה:{" "}
-                    {editingKid.last_seen
-                      ? new Date(editingKid.last_seen).toLocaleString("he-IL")
-                      : "לא ידוע"}
-                  </p>
+                  {editingKid.role === "kid" && <button className="text-sm font-bold text-violet-600 dark:text-violet-300 hover:underline"
+                    onClick={() => { setStatsKid(editingKid.id); setEditingKid(null); setActiveSection("stats"); }}>
+                    היסטוריית פעילות במגרש
+                  </button>}
                 </div>
               </div>
               <button
@@ -1811,7 +1810,13 @@ export function AdminPage() {
       </section>
       ) : null}
 
-      {activeSection === "stats" ? <AdminStatsSection /> : null}
+      {activeSection === "stats" ? <AdminStatsSection initialKid={statsKid} catalog={games} schedule={(grade, gender) => ({
+        defaultWindows: recessSchedules,
+        classSchedule: {
+          overrideEnabled: classRecessSettings.some(s => s.grade === grade && s.gender === gender && s.override_enabled),
+          exceptions: classRecessExceptions.filter(e => e.grade === grade && e.gender === gender)
+        }
+      })} /> : null}
 
       {activeSection === "operations" ? (
       <section className="space-y-2">
