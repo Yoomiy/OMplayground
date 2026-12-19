@@ -1,3 +1,4 @@
+import { gameLogicSource } from "./game-logic-source.ts";
 import assert from "node:assert/strict";
 import {
   readFileSync,
@@ -289,7 +290,7 @@ export function mountVoxel(host, options) {
     resolve: {
       alias: {
         "@": join(web, "src"),
-        "@playground/game-logic": join(repo, "packages/game-logic/src/index.ts"),
+        "@playground/game-logic": gameLogicSource,
         "@playground/voxel-runtime": join(temp, "runtime.ts"),
         "react-dom": dirname(resolve.resolve("react-dom/package.json")),
         react: dirname(resolve.resolve("react/package.json")),

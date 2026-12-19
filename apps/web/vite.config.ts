@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import react from "@vitejs/plugin-react";
 import type { Plugin } from "vite";
 import { defineConfig } from "vitest/config";
+import { gameLogicSource } from "./tools/game-logic-source.ts";
 import { developmentProxies } from "./tools/dev-proxy.ts";
 import { vercelInputs } from "./tools/vercel-inputs.mjs";
 
@@ -80,10 +81,7 @@ export default defineConfig({
         viteConfigDir,
         "../../games/voxel/src/client/embed.ts",
       ),
-      "@playground/game-logic": path.resolve(
-        viteConfigDir,
-        "../../packages/game-logic/src/index.ts",
-      ),
+      "@playground/game-logic": gameLogicSource,
     },
   },
   worker: { format: "es", plugins: () => [vercelInputs(), voxelBrowserBoundary()] },

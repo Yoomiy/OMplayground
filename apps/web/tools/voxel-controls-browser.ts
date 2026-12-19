@@ -1,4 +1,5 @@
 /** Real VoxelSurface, fixture runtime: a confirmed Resume must stay busy until the world updates. */
+import { gameLogicSource } from "./game-logic-source.ts";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import {
@@ -46,6 +47,7 @@ createRoot(document.querySelector('#root')).render(<VoxelSurface api={api} sessi
     esbuild: { jsx: "automatic" },
     resolve: {
       alias: [
+        { find: "@playground/game-logic", replacement: gameLogicSource },
         {
           find: "@playground/voxel-runtime",
           replacement: join(temp, "runtime.ts"),

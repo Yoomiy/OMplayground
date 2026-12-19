@@ -1,3 +1,4 @@
+import { gameLogicSource } from "./game-logic-source.ts";
 import assert from "node:assert/strict";
 import {
   mkdtempSync,
@@ -51,6 +52,7 @@ await build({
   logLevel: "error",
   resolve: {
     alias: {
+      "@playground/game-logic": gameLogicSource,
       "@/hooks/useAuth": join(temp, "auth.ts"),
       "@/hooks/useProfile": join(temp, "auth.ts"),
       "@/hooks/useIsAdmin": join(temp, "auth.ts"),

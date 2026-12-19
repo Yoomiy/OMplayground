@@ -19,6 +19,9 @@ test('runtime-only changes select the affected service and unrelated work select
   const none = { voxel: false, platform: false, rocket: false, wobble: false };
   for (const [file, check] of [
     ['apps/web/src/game/voxel/VoxelSessionContainer.tsx', 'voxel'],
+    ['apps/web/tools/voxel-resilience-browser.ts', 'voxel'],
+    ['apps/web/tools/voxel-controls-browser.ts', 'voxel'],
+    ['apps/web/tools/game-logic-source.ts', 'voxel'],
     ['apps/game-server/src/lifecycle.ts', 'platform'],
     ['apps/web/src/hooks/useRocketSession.ts', 'rocket'],
     ['games/wobble-rush/src/platform/room.ts', 'wobble'],
@@ -30,4 +33,10 @@ test('runtime-only changes select the affected service and unrelated work select
   for (const file of ['game/SoloGameContainer.tsx','game/voxel/VoxelSurface.tsx','game/lazyBoards.tsx',
     'game/GameSessionContainer.tsx','lib/soloStartup.ts','lib/activityQueue.ts','lib/playgroundReports.ts','components/AdminStatsSection.tsx'])
     assert.equal(selectChecks(['apps/web/src/'+file]).platform,true,file);
+});
+
+test('voxel browser imports are checked when the shared activity export changes', () => {
+  for (const file of ['packages/game-logic/src/index.ts', 'packages/game-logic/src/playgroundActivity.ts']) {
+    assert.equal(selectChecks([file]).voxel, true, file);
+  }
 });

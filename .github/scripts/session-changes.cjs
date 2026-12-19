@@ -22,7 +22,11 @@ const analyticsPaths = [
 function selectChecks(files) {
   const shared = files.some(file => sharedPaths.some(pattern => pattern.test(file)));
   return {
-    voxel: files.some(file => /^(games\/voxel\/|apps\/voxel-server\/|apps\/web\/src\/game\/voxel\/|\.github\/workflows\/voxel\.yml$)/.test(file)),
+    voxel: files.some(file =>
+      /^(games\/voxel\/|apps\/voxel-server\/|apps\/web\/src\/game\/voxel\/|\.github\/workflows\/voxel\.yml$)/.test(file) ||
+      /^apps\/web\/tools\/(game-logic-source|voxel-.*-browser)\.ts$/.test(file) ||
+      /^packages\/game-logic\/src\/(index|playgroundActivity)\.ts$/.test(file)
+    ),
     platform: shared || files.some(file => file.startsWith('apps/game-server/') || analyticsPaths.some(pattern => pattern.test(file))),
     rocket: shared || files.some(file => /^(games\/rocket-arena\/|apps\/web\/src\/(game\/Rocket|hooks\/useRocket|lib\/rocketProtocol))/.test(file)),
     wobble: shared || files.some(file => /^(games\/wobble-rush\/|apps\/web\/src\/(game\/Wobble|hooks\/useWobble|lib\/wobbleProtocol))/.test(file)),

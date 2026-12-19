@@ -1,4 +1,5 @@
 /** Actual route guard + access hook, fixture provider decisions, no school writes. */
+import { gameLogicSource } from "./game-logic-source.ts";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import {
@@ -67,6 +68,7 @@ const root=createRoot(document.querySelector('#root'));window.renderAccess=()=>r
     },
     resolve: {
       alias: [
+        { find: "@playground/game-logic", replacement: gameLogicSource },
         { find: "@/lib/recessAccess", replacement: join(temp, "access.ts") },
         { find: "@/hooks/useAuth", replacement: join(temp, "auth.ts") },
         { find: "@/hooks/useProfile", replacement: join(temp, "profile.ts") },
