@@ -1,3 +1,4 @@
+import { shouldRequeueSoloSave } from "../../lib/soloSaveRetry";
 import type { DrawingCanvasSnapshot } from "@playground/game-logic";
 
 export function createLocalDrawingSnapshot(
@@ -38,7 +39,7 @@ export class LocalDrawingPersistenceQueue {
     this.dirty = false;
     const snapshot = createSnapshot();
     const operation = Promise.resolve(persist(snapshot)).catch((error) => {
-      this.dirty = true;
+      if (shouldRequeueSoloSave(error)) this.dirty = true;
       throw error;
     });
     this.inFlight = operation;

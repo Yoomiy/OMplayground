@@ -620,7 +620,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasRef, DrawingCanvasProps>(({
         }
       }
     ).catch(() => {
-        showToast("שמירת הלוח נכשלה; ננסה שוב אוטומטית");
+        showToast("שמירת הלוח נכשלה. השינוי הבא יפעיל שמירה נוספת.");
       });
   }, [localMode, showToast, yjsSession]);
 

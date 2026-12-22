@@ -1,10 +1,14 @@
+import { transientSaveStatus } from "./soloSaveRetry";
 import type { createRecoveryTracker } from "@/utils/flowDiagnostics";
 import { feedbackRecorder } from "@/utils/feedbackHistory";
 import type { SoloGameSave, UpsertSoloGameSaveInput } from "./soloGameSaves";
 
 type Tracker = ReturnType<typeof createRecoveryTracker>;
 type Input = UpsertSoloGameSaveInput;
+const SERVER_RETRY_MS = [2000, 4000, 8000];
+
 type Job = {
+  serverRetries: number;
   input: Input | null;
   done: Promise<void>;
   resolve: () => void;
@@ -17,7 +21,7 @@ function job(input: Input | null): Job {
   const done = new Promise<void>((ok, fail) => { resolve = ok; reject = fail; });
   // Iframe callers fire and forget. Drawing callers still await the original promise.
   void done.catch(() => {});
-  return { input, done, resolve, reject };
+  return { input, done, resolve, reject, serverRetries: 0 };
 }
 
 function cancelledSave() {
@@ -57,9 +61,11 @@ export function createSoloSaveQueue(options: {
   let triedRefresh = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let delay = 2000;
+  let waitingForServer = false;
 
   function cancel() {
     finishRecovery("cancelled");
+    waitingForServer = false;
     clearTimeout(retry);
     retry = undefined;
     for (const item of pending.splice(0)) item.reject(new DOMException("Save cancelled", "AbortError"));
@@ -70,6 +76,7 @@ export function createSoloSaveQueue(options: {
     if (first?.input && next?.input &&
         (first.input.saveKind ?? "snapshot") === (next.input.saveKind ?? "snapshot")) {
       pending.shift();
+      next.serverRetries = first.serverRetries;
       void next.done.then(first.resolve, first.reject);
     }
   }
@@ -128,6 +135,14 @@ export function createSoloSaveQueue(options: {
         }
         if (token === sentToken) auth?.progress("waiting");
         mergeSupersededWrite();
+      } else if (input && transientSaveStatus(status) && current.serverRetries < SERVER_RETRY_MS.length) {
+        const wait = SERVER_RETRY_MS[current.serverRetries++];
+        mergeSupersededWrite();
+        waitingForServer = true;
+        retry = setTimeout(() => {
+          waitingForServer = false;
+          resume();
+        }, wait);
       } else if (input && status === 0) {
         mergeSupersededWrite();
         retry = setTimeout(resume, delay);
@@ -144,6 +159,8 @@ export function createSoloSaveQueue(options: {
   }
 
   function resume() {
+    // A browser online event should only accelerate transport retries.
+    if (waitingForServer) return;
     clearTimeout(retry);
     retry = undefined;
     void drain();

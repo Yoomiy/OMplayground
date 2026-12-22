@@ -126,3 +126,61 @@ it("keeps the newest checkpoint when refresh fails and another tab later restore
   await Promise.all([first, last]);
   expect(write.mock.calls.map(([value]) => value.state)).toEqual([1, 2]);
 });
+
+it.each([502, 503, 504])("backs off on HTTP %i and saves the newest snapshot before its checkpoint", async status => {
+  vi.useFakeTimers();
+  const { queue, write, recover, warning } = setup();
+  write.mockRejectedValueOnce({ status }).mockRejectedValueOnce({ status }).mockRejectedValueOnce({ status });
+  const first = queue.save(input(1));
+  const newer = queue.save(input(2));
+  await vi.advanceTimersByTimeAsync(0);
+  const latest = queue.save(input(3));
+  const checkpoint = queue.save({ ...input(4), saveKind: "checkpoint" });
+  for (const [index, wait] of [2000, 4000, 8000].entries()) {
+    queue.resume();
+    await vi.advanceTimersByTimeAsync(wait - 1);
+    expect(write).toHaveBeenCalledTimes(index + 1);
+    expect(warning).toHaveBeenLastCalledWith(true);
+    await vi.advanceTimersByTimeAsync(1);
+  }
+  await Promise.all([first, newer, latest, checkpoint]);
+  expect(write.mock.calls.map(([v]) => v.state)).toEqual([1, 3, 3, 3, 4]);
+  expect(recover).not.toHaveBeenCalled();
+  expect(warning).toHaveBeenLastCalledWith(false);
+});
+
+it("stops after three server retries and keeps the warning until a new save succeeds", async () => {
+  vi.useFakeTimers();
+  const { queue, write, warning } = setup();
+  write.mockRejectedValue({ status: 503 });
+  const failed = queue.save(input(1));
+  await vi.advanceTimersByTimeAsync(60000);
+  await expect(failed).rejects.toMatchObject({ status: 503 });
+  expect(write).toHaveBeenCalledTimes(4);
+  expect(warning).toHaveBeenLastCalledWith(true);
+  write.mockResolvedValue(null);
+  await queue.save(input(2));
+  expect(warning).toHaveBeenLastCalledWith(false);
+});
+
+it.each(["clear", "close"] as const)("cancels scheduled server retries on %s", async action => {
+  vi.useFakeTimers();
+  const { queue, write } = setup();
+  write.mockRejectedValueOnce({ status: 503 });
+  const failed = queue.save(input(1));
+  await vi.advanceTimersByTimeAsync(1);
+  await queue[action]();
+  await vi.advanceTimersByTimeAsync(60000);
+  await expect(failed).rejects.toMatchObject({ name: "AbortError" });
+  expect(write).toHaveBeenCalledOnce();
+});
+
+it("does not replay deletes or validation failures", async () => {
+  const { queue, write, remove } = setup();
+  remove.mockRejectedValueOnce({ status: 503 });
+  await expect(queue.clear()).rejects.toMatchObject({ status: 503 });
+  write.mockRejectedValueOnce({ status: 400 });
+  await expect(queue.save(input(1))).rejects.toMatchObject({ status: 400 });
+  expect(remove).toHaveBeenCalledOnce();
+  expect(write).toHaveBeenCalledOnce();
+});

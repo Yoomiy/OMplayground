@@ -1,3 +1,4 @@
+import { shouldRequeueSoloSave } from "@/lib/soloSaveRetry";
 import { useEffect, useRef } from "react";
 import type { JsonValue, SoloGameSaveControls } from "@/lib/soloGameSaves";
 import { reportTelemetry } from "@/utils/telemetry";
@@ -23,7 +24,7 @@ export function useSoloAutoSave(
       dirtyRef.current = false;
       void save.saveState(latestRef.current).catch((err) => {
         if (err instanceof DOMException && err.name === "AbortError") return;
-        dirtyRef.current = true;
+        if (shouldRequeueSoloSave(err)) dirtyRef.current = true;
         reportTelemetry({
           level: "error",
           message: "Solo game autosave failed",

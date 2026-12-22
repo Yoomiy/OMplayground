@@ -58,3 +58,16 @@ describe("local drawing persistence", () => {
     expect(persist).toHaveBeenCalledTimes(2);
   });
 });
+
+it.each([503, 403, 400])("waits for new drawing edits after the queue rejects HTTP %i", async status => {
+  const queue = new LocalDrawingPersistenceQueue();
+  const persist = vi.fn().mockRejectedValueOnce({ status }).mockResolvedValue(undefined);
+  const flush = () => queue.flush(() => createLocalDrawingSnapshot([], {}, 0), persist);
+  queue.markDirty();
+  await expect(flush()).rejects.toMatchObject({ status });
+  await flush();
+  expect(persist).toHaveBeenCalledOnce();
+  queue.markDirty();
+  await flush();
+  expect(persist).toHaveBeenCalledTimes(2);
+});
