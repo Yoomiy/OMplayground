@@ -127,15 +127,16 @@ export function usePlaygroundAccess(user: User | null) {
     return () => window.clearTimeout(timer);
   }, [userId, usingLegacy]);
 
+  const schoolNow = result?.schoolNow ?? Date.now;
   const opensAt = result && !result.allowed ? result.opensAt : undefined;
   useEffect(() => {
     if (!userId || opensAt === undefined) return;
     const timer = window.setTimeout(
       () => recoveryRef.current?.snapshot(),
-      Math.max(0, opensAt - Date.now()) + Math.random() * RECESS_BOUNDARY_JITTER_MS,
+      Math.max(0, opensAt - schoolNow()) + Math.random() * RECESS_BOUNDARY_JITTER_MS,
     );
     return () => window.clearTimeout(timer);
-  }, [opensAt, userId]);
+  }, [opensAt, userId, schoolNow]);
   const expiresAt = result?.allowed ? result.expiresAt : undefined;
   useEffect(() => {
     if (!userId || expiresAt === undefined) return;
@@ -156,10 +157,10 @@ export function usePlaygroundAccess(user: User | null) {
           Math.random() * RECESS_BOUNDARY_JITTER_MS,
         );
       },
-      Math.max(0, expiresAt - Date.now()),
+      Math.max(0, expiresAt - schoolNow()),
     );
     return () => window.clearTimeout(timer);
-  }, [userId, expiresAt]);
+  }, [userId, expiresAt, schoolNow]);
   const reopenedAt = state?.userId === userId ? state.reopenedAt : null;
   const retry = useCallback(() => recoveryRef.current?.snapshot(), []);
   return { result, loading, refresh: retry, reopenedAt, closeRecess };

@@ -10,7 +10,7 @@ import {
 
 export type PlaygroundRole = "kid" | "teacher" | "admin";
 
-export type PlaygroundAccessResult =
+export type PlaygroundAccessResult = { schoolNow?: () => number } & (
   | { allowed: true; role: PlaygroundRole; expiresAt?: number }
   | {
       allowed: false;
@@ -24,7 +24,8 @@ export type PlaygroundAccessResult =
         | "schedule_error"
         | "unknown_role";
       message: string;
-    };
+    }
+);
 
 export const RECESS_ACCESS_CACHE_MS = 30_000;
 export const RECESS_RECHECK_MS = 30_000;
@@ -229,13 +230,13 @@ export function temporaryAccessFailure(
 export function accessAfterCheck(
   previous: PlaygroundAccessResult | null,
   next: PlaygroundAccessResult,
-  now = Date.now(),
+  now?: number,
 ): PlaygroundAccessResult {
   const result = temporaryAccessFailure(next) && previous ? previous : next;
   if (
     result.allowed &&
     result.expiresAt !== undefined &&
-    result.expiresAt <= now
+    result.expiresAt <= (now ?? result.schoolNow?.() ?? Date.now())
   )
     return {
       allowed: false,
@@ -265,6 +266,7 @@ export async function getPlaygroundAccessSnapshot(
   legacy = false,
 ): Promise<{ result: PlaygroundAccessResult; legacy: boolean }> {
   if (legacy) return { result: await getPlaygroundAccessForUser(userId), legacy: true };
+  const started = performance.now();
   const { data, error } = await supabase.rpc("playground_access_snapshot").abortSignal(AbortSignal.timeout(8000));
   if (error && backendUnavailable(error))
     return { result: await getPlaygroundAccessForUser(userId), legacy: true };
@@ -280,10 +282,17 @@ export async function getPlaygroundAccessSnapshot(
     result = { allowed: false, role: "kid", reason: "schedule_error", message: "לא ניתן לבדוק את זמני ההפסקה כרגע." };
   else {
     const snapshot = { defaultWindows: data.defaultWindows, classSchedule: data.classSchedule };
-    const now = new Date();
+    // Anchor absolute schedule deadlines to the RPC clock. Estimate transit at
+    // half the round trip, then advance independently of device clock changes.
+    const received = performance.now();
+    const atReceipt = data.serverNowMs + (received - started) / 2;
+    const schoolNow = Number.isSafeInteger(data.serverNowMs) && data.serverNowMs > 0
+      ? () => Math.floor(atReceipt + (performance.now() - received))
+      : Date.now;
+    const now = new Date(schoolNow());
     result = isWithinPlaygroundRecess(now, snapshot)
-      ? { allowed: true, role: "kid", expiresAt: playgroundRecessEndsAt(now, snapshot) ?? undefined }
-      : { allowed: false, role: "kid", reason: "outside_recess", opensAt: openingTime(now, snapshot), message: RECESS_DENIED_MESSAGE };
+      ? { allowed: true, role: "kid", schoolNow, expiresAt: playgroundRecessEndsAt(now, snapshot) ?? undefined }
+      : { allowed: false, role: "kid", schoolNow, reason: "outside_recess", opensAt: openingTime(now, snapshot), message: RECESS_DENIED_MESSAGE };
   }
   return { result, legacy: false };
 }

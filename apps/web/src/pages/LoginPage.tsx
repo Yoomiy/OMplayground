@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { supabase } from "@/lib/supabase";
 import { usernameToSyntheticEmail } from "@/lib/username";
-import { getPlaygroundAccessForUser } from "@/lib/recessAccess";
+import { getPlaygroundAccessForUser, getPlaygroundAccessSnapshot } from "@/lib/recessAccess";
 import { kidFieldInputClass, kidFieldLabelClass } from "@/lib/fieldStyles";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { PasswordInput } from "@/components/PasswordInput";
@@ -44,7 +44,9 @@ export function LoginPage() {
         return;
       }
     }
-    const access = await getPlaygroundAccessForUser(uid);
+    const access = await getPlaygroundAccessSnapshot(uid)
+      .then(({ result }) => result)
+      .catch(() => getPlaygroundAccessForUser(uid));
     if (!access.allowed) {
       setLoading(false);
       navigate("/home", { replace: true });

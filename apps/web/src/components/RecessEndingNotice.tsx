@@ -4,7 +4,7 @@ import { X } from "lucide-react";
 
 const WARNING_LEAD_MS = 60_000;
 
-export function RecessEndingNotice({ expiresAt, userId }: { expiresAt: number; userId: string }) {
+export function RecessEndingNotice({ expiresAt, userId, schoolNow = Date.now }: { expiresAt: number; userId: string; schoolNow?: () => number }) {
   const storageKey = `recess-warning-dismissed:${userId}`;
   const [dismissed, setDismissed] = useState(() => {
     try {
@@ -22,17 +22,17 @@ export function RecessEndingNotice({ expiresAt, userId }: { expiresAt: number; u
   useEffect(() => {
     const warnAt = expiresAt - WARNING_LEAD_MS;
     const update = () => {
-      const now = Date.now();
+      const now = schoolNow();
       setWarningFor(now >= warnAt && now < expiresAt ? expiresAt : null);
     };
     update();
-    const timer = window.setTimeout(update, Math.max(0, warnAt - Date.now()));
+    const timer = window.setTimeout(update, Math.max(0, warnAt - schoolNow()));
     document.addEventListener("visibilitychange", update);
     return () => {
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", update);
     };
-  }, [expiresAt]);
+  }, [expiresAt, schoolNow]);
 
   useEffect(() => {
     const update = () => {

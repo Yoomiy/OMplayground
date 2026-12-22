@@ -150,7 +150,7 @@ export function Protected({
       <RecessEndedContext.Provider value={closeRecess}>{children}</RecessEndedContext.Provider>
       {reopenedAt !== null && <RecessReopenedNotice key={reopenedAt} reopenedAt={reopenedAt} />}
       {result.role === "kid" && result.expiresAt !== undefined && (
-        <RecessEndingNotice key={`${user.id}:${result.expiresAt}`} userId={user.id} expiresAt={result.expiresAt} />
+        <RecessEndingNotice key={`${user.id}:${result.expiresAt}`} userId={user.id} expiresAt={result.expiresAt} schoolNow={result.schoolNow} />
       )}
     </>
   );
