@@ -1,3 +1,4 @@
+import { serverClock } from "./serverClock";
 import { backendUnavailable } from "./featureRecovery";
 import { supabase } from "@/lib/supabase";
 import {
@@ -271,6 +272,7 @@ export async function getPlaygroundAccessSnapshot(
   if (error && backendUnavailable(error))
     return { result: await getPlaygroundAccessForUser(userId), legacy: true };
   if (error || !data) throw error ?? new Error("Missing playground access snapshot");
+  serverClock.observe(data.serverNowMs, started);
   const profile = data.profile;
   let result: PlaygroundAccessResult;
   if (data.admin === true) result = { allowed: true, role: "admin" };
@@ -282,13 +284,8 @@ export async function getPlaygroundAccessSnapshot(
     result = { allowed: false, role: "kid", reason: "schedule_error", message: "לא ניתן לבדוק את זמני ההפסקה כרגע." };
   else {
     const snapshot = { defaultWindows: data.defaultWindows, classSchedule: data.classSchedule };
-    // Anchor absolute schedule deadlines to the RPC clock. Estimate transit at
-    // half the round trip, then advance independently of device clock changes.
-    const received = performance.now();
-    const atReceipt = data.serverNowMs + (received - started) / 2;
-    const schoolNow = Number.isSafeInteger(data.serverNowMs) && data.serverNowMs > 0
-      ? () => Math.floor(atReceipt + (performance.now() - received))
-      : Date.now;
+    // Older deployments may provide neither a health nor an RPC timestamp.
+    const schoolNow = () => serverClock.now() ?? Date.now();
     const now = new Date(schoolNow());
     result = isWithinPlaygroundRecess(now, snapshot)
       ? { allowed: true, role: "kid", schoolNow, expiresAt: playgroundRecessEndsAt(now, snapshot) ?? undefined }

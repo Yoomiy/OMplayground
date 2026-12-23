@@ -41,6 +41,8 @@ test('one dev port preserves service paths, auth/origin headers and binary WebSo
     await vite.listen();
     const address = vite.httpServer.address(); assert(address && typeof address === 'object');
     const origin = 'http://127.0.0.1:' + address.port;
+    const health = await fetch(origin + '/health', { credentials: 'omit' });
+    assert.deepEqual(await health.json(), { name: 'game', path: '/health', method: 'GET', body: '' });
     const cases = [
       ['/api/voxel/admin-stats', 'voxel', '/api/voxel/admin-stats'],
       ['/api/voxel/voice-token', 'voxel', '/api/voxel/voice-token'],

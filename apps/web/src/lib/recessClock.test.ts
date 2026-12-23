@@ -1,11 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { accessAfterCheck, getPlaygroundAccessSnapshot } from "./recessAccess";
+import { accessAfterCheck } from "./recessAccess";
 
 const rpc = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/supabase", () => ({ supabase: { rpc } }));
 
 const windows = [{ day_of_week: 2, start_time: "10:00", end_time: "10:20", is_active: true }];
-function check(instant: string, skewHours: number, serverTime = true) {
+async function check(instant: string, skewHours: number, serverTime = true) {
   const ms = Date.parse(instant);
   vi.useFakeTimers();
   vi.setSystemTime(ms + skewHours * 3600000);
@@ -16,9 +16,9 @@ function check(instant: string, skewHours: number, serverTime = true) {
       ...(serverTime ? { serverNowMs: ms } : {})
     } })
   });
-  return getPlaygroundAccessSnapshot("kid");
+  return (await import("./recessAccess")).getPlaygroundAccessSnapshot("kid");
 }
-afterEach(() => { vi.useRealTimers(); vi.clearAllMocks(); });
+afterEach(() => { vi.useRealTimers(); vi.clearAllMocks(); vi.resetModules(); });
 
 it.each([-2, 0, 3])("opens at 10:00 Jerusalem with %i hours of clock skew", async skew => {
   const { result } = await check("2026-12-22T08:00:00Z", skew);
@@ -50,4 +50,11 @@ it("ignores a wall-clock adjustment while a game is open", async () => {
   expect(accessAfterCheck(null, result).allowed).toBe(true);
   vi.advanceTimersByTime(14 * 60000);
   expect(accessAfterCheck(null, result).allowed).toBe(false);
+});
+
+it("uses an existing server sample when the RPC omits its clock", async () => {
+  vi.useFakeTimers();
+  const { serverClock } = await import("./serverClock");
+  serverClock.observe(Date.parse("2026-12-22T08:05:00Z"), performance.now());
+  expect((await check("2026-12-22T08:05:00Z", -2, false)).result.allowed).toBe(true);
 });

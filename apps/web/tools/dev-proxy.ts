@@ -17,6 +17,7 @@ export function developmentProxies(targets: DevelopmentTargets = defaults): Reco
       target: targets.classroom,
       rewrite: (path) => path.slice(CLASSROOM_DEV_PROXY_PATH.length) || "/"
     },
+    "^/health$": { target: targets.game },
     "/api": { target: targets.game },
     "/socket.io": { target: targets.game, changeOrigin: true, ws: true }
   };

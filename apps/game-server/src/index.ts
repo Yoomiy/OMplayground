@@ -9,6 +9,7 @@ dotenv.config({ path: path.join(__dirname, "..", ".env") });
 import http from "http";
 import cors from "cors";
 import express from "express";
+import { health } from "./health";
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";
 import {
@@ -347,9 +348,7 @@ setInterval(() => {
   }
 }, DRAWING_CHECKPOINT_MS);
 
-app.get("/health", (_req, res) => {
-  res.json({ ok: true, service: "playground-game-server" });
-});
+app.get("/health", health);
 
 app.get("/ready", (_req, res) => {
   if (!SUPABASE_URL || !SUPABASE_SECRET_KEY) {
