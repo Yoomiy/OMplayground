@@ -1,9 +1,10 @@
+import { sharedNow } from "@/lib/serverClock";
 import type { Invitation } from "./challengePresentation";
 export function challengeUpdateMessage(
   row: Invitation,
   previous: Invitation | undefined,
   userId: string,
-  now = Date.now(),
+  now = sharedNow(),
 ): string | null {
   if (previous?.status === row.status || row.fulfilled_at || row.withdrawn_by === userId)
     return null;
@@ -36,7 +37,7 @@ export function becameAvailable(
   previous: ChallengeAvailability | undefined,
   userId: string,
   currentSession?: string,
-  _now = Date.now(),
+  _now = sharedNow(),
 ): boolean {
   return (
     previous?.busy === true &&

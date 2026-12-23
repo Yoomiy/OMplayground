@@ -1,3 +1,4 @@
+import { serverClock } from "@/lib/serverClock";
 import { recordFeedback } from "./feedbackHistory";
 import { appEntryAsset, chunkErrorContext } from "./appAsset";
 import { supabase } from "@/lib/supabase";
@@ -103,20 +104,25 @@ export function reportTelemetry(
   }
   const flushTarget = resolveFlushTarget(target);
   const appAsset = appEntryAsset();
+  const deviceTime = Date.now();
+  const estimatedServerMs = serverClock.now();
+  const context = estimatedServerMs !== undefined && Math.abs(deviceTime - estimatedServerMs) >= 30_000
+    ? { ...entry.context, estimatedServerMs }
+    : entry.context;
   const normalized = {
-    timestamp: new Date().toISOString(),
+    timestamp: new Date(deviceTime).toISOString(),
     eventId: globalThis.crypto?.randomUUID?.(),
     correlationId: entry.correlationId ?? correlation(),
     level: entry.level,
     route: entry.route ?? (typeof window !== "undefined" ? window.location.pathname : undefined),
     sessionId: entry.sessionId,
     message: entry.message?.slice(0, 500) || "client telemetry",
-    context: appAsset ? { ...entry.context, appAsset } : entry.context,
+    context: appAsset ? { ...context, appAsset } : context,
     stack: entry.stack?.slice(0, 2000)
   } satisfies TelemetryEntry;
   const fingerprint = `${flushTarget}:${normalized.level}:${normalized.message}:${normalized.sessionId ?? ""}:${entry.dedupeKey ?? ""}`;
-  const now = Date.now();
-  if (now - (recentFingerprints.get(fingerprint) ?? 0) < 3_000) return;
+  const now = performance.now();
+  if (now - (recentFingerprints.get(fingerprint) ?? -Infinity) < 3_000) return;
   recentFingerprints.set(fingerprint, now);
   if (recentFingerprints.size > 200) {
     for (const [key, at] of recentFingerprints) if (now - at > 60_000) recentFingerprints.delete(key);
@@ -196,7 +202,7 @@ async function optionalToken() {
 
 export async function flushTelemetry(target: TelemetryTarget = "shell"): Promise<void> {
   const dest = resolveFlushTarget(target);
-  if (!buffers[dest].length || preparing[dest] || inFlight[dest] || limitedUntil[dest] > Date.now()) return;
+  if (!buffers[dest].length || preparing[dest] || inFlight[dest] || limitedUntil[dest] > performance.now()) return;
   clearTimeout(flushTimers[dest]);
   flushTimers[dest] = undefined;
   const batch = nextBatch(dest);
@@ -222,7 +228,7 @@ export async function flushTelemetry(target: TelemetryTarget = "shell"): Promise
     if (response.status === 429) {
       delivery[dest].rateLimited++;
       const seconds = Number(response.headers?.get("Retry-After"));
-      limitedUntil[dest] = Date.now() + (seconds > 0 ? Math.min(seconds, 300) : 60) * 1000;
+      limitedUntil[dest] = performance.now() + (seconds > 0 ? Math.min(seconds, 300) : 60) * 1000;
     }
     if (!response.ok) throw new Error("telemetry rejected");
     acknowledge(dest, batch, 0);
@@ -236,14 +242,14 @@ export async function flushTelemetry(target: TelemetryTarget = "shell"): Promise
     inFlight[dest] = 0;
     if (buffers[dest].length) {
       const delay = Math.min(MAX_RETRY_MS, FLUSH_MS * 2 ** Math.min(retryCounts[dest], 4));
-      scheduleFlush(dest, Math.max(delay, limitedUntil[dest] - Date.now()) +
+      scheduleFlush(dest, Math.max(delay, limitedUntil[dest] - performance.now()) +
         (retryCounts[dest] ? Math.floor(Math.random() * 1000) : 0));
     }
   }
 }
 
 function flushWithBeacon(dest: FlushTarget): void {
-  if (typeof navigator === "undefined" || !navigator.sendBeacon || limitedUntil[dest] > Date.now()) return;
+  if (typeof navigator === "undefined" || !navigator.sendBeacon || limitedUntil[dest] > performance.now()) return;
   const pending = preparing[dest];
   const start = pending ? 0 : inFlight[dest];
   if (buffers[dest].length <= start) return;

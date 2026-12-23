@@ -1,3 +1,4 @@
+import { sharedNow } from "@/lib/serverClock";
 import { createRealtimeRefresh, legacyPolling } from "@/lib/realtimeRefresh";
 import { readSessionProjection } from "./session-projection";
 import type { DiagnosticDetail } from "@playground/voxel-runtime";
@@ -91,7 +92,7 @@ export function VoxelSessionContainer({ sessionId }: { sessionId: string }) {
     }, 10_000, undefined, false);
     const waitForProjection = (presenceUntil?: number) => {
       window.clearTimeout(projectionDeadline);
-      const remaining = presenceUntil ? presenceUntil - Date.now() - 1000 : PROJECTION_TIMEOUT_MS;
+      const remaining = presenceUntil ? presenceUntil - sharedNow() - 1000 : PROJECTION_TIMEOUT_MS;
       const delay = Math.max(0, Math.min(PROJECTION_TIMEOUT_MS, remaining));
       projectionDeadline = window.setTimeout(() => recovery.status("CLOSED"), delay);
     };

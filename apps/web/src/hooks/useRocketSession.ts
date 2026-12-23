@@ -134,8 +134,8 @@ export function useRocketSession(sessionId: string, backHref: string) {
         "fetch failed",
       ].includes(code);
     const scheduleReconnect = () => {
-      reconnectBegan ||= Date.now();
-      if (Date.now() - reconnectBegan >= 30_000) return false;
+      reconnectBegan ||= performance.now();
+      if (performance.now() - reconnectBegan >= 30_000) return false;
       clearTimeout(retryTimer);
       startup.joining();
       setError(null);

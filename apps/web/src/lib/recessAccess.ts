@@ -1,4 +1,4 @@
-import { serverClock } from "./serverClock";
+import { serverClock, sharedNow } from "./serverClock";
 import { backendUnavailable } from "./featureRecovery";
 import { supabase } from "@/lib/supabase";
 import {
@@ -41,7 +41,7 @@ const classScheduleCache = new Map<
 >();
 
 async function loadActiveDefaultRecessSchedules(): Promise<RecessWindow[]> {
-  const now = Date.now();
+  const now = performance.now();
   if (defaultScheduleCache && defaultScheduleCache.expiresAt > now) {
     return defaultScheduleCache.rows;
   }
@@ -62,7 +62,7 @@ async function loadActiveDefaultRecessSchedules(): Promise<RecessWindow[]> {
 
 export function isKidAllowedByRecess(
   schedules: RecessWindow[],
-  now = new Date(),
+  now = new Date(sharedNow()),
 ): boolean {
   return isWithinPlaygroundRecess(now, { defaultWindows: schedules });
 }
@@ -72,7 +72,7 @@ async function loadClassRecessSchedule(
   gender: "boy" | "girl",
 ): Promise<ClassRecessSchedule | null> {
   const cacheKey = `${grade}:${gender}`;
-  const now = Date.now();
+  const now = performance.now();
   const cached = classScheduleCache.get(cacheKey);
   if (cached && cached.expiresAt > now) return cached.schedule;
 
@@ -112,7 +112,7 @@ async function loadClassRecessSchedule(
 
 async function checkPlaygroundAccess(
   userId: string,
-  now = new Date(),
+  now = new Date(sharedNow()),
 ): Promise<PlaygroundAccessResult> {
   const { data: adminRow, error: adminError } = await supabase
     .from("admin_profiles")
@@ -237,7 +237,7 @@ export function accessAfterCheck(
   if (
     result.allowed &&
     result.expiresAt !== undefined &&
-    result.expiresAt <= (now ?? result.schoolNow?.() ?? Date.now())
+    result.expiresAt <= (now ?? result.schoolNow?.() ?? sharedNow())
   )
     return {
       allowed: false,
@@ -285,7 +285,7 @@ export async function getPlaygroundAccessSnapshot(
   else {
     const snapshot = { defaultWindows: data.defaultWindows, classSchedule: data.classSchedule };
     // Older deployments may provide neither a health nor an RPC timestamp.
-    const schoolNow = () => serverClock.now() ?? Date.now();
+    const schoolNow = sharedNow;
     const now = new Date(schoolNow());
     result = isWithinPlaygroundRecess(now, snapshot)
       ? { allowed: true, role: "kid", schoolNow, expiresAt: playgroundRecessEndsAt(now, snapshot) ?? undefined }
@@ -296,7 +296,7 @@ export async function getPlaygroundAccessSnapshot(
 
 export async function getPlaygroundAccessForUser(
   userId: string,
-  now = new Date(),
+  now = new Date(sharedNow()),
 ): Promise<PlaygroundAccessResult> {
   try {
     return await checkPlaygroundAccess(userId, now);

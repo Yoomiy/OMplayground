@@ -1,10 +1,11 @@
+import { sharedNow } from "@/lib/serverClock";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 
 const WARNING_LEAD_MS = 60_000;
 
-export function RecessEndingNotice({ expiresAt, userId, schoolNow = Date.now }: { expiresAt: number; userId: string; schoolNow?: () => number }) {
+export function RecessEndingNotice({ expiresAt, userId, schoolNow = sharedNow }: { expiresAt: number; userId: string; schoolNow?: () => number }) {
   const storageKey = `recess-warning-dismissed:${userId}`;
   const [dismissed, setDismissed] = useState(() => {
     try {

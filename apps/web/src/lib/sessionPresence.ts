@@ -1,3 +1,4 @@
+import { sharedNow } from "@/lib/serverClock";
 /** Expiring voxel arrays are UI data; board-game presence retains its current contract. */
 export function freshSessionPresence<
   T extends {
@@ -6,7 +7,7 @@ export function freshSessionPresence<
     voxel_presence_expires_at?: string | null;
     games?: { game_url?: string } | null;
   },
->(row: T, now = Date.now()): T {
+>(row: T, now = sharedNow()): T {
   const voxel =
     row.games?.game_url === "minecraft" ||
     typeof row.voxel_presence_expires_at === "string";

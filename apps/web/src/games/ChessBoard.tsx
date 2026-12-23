@@ -1,3 +1,4 @@
+import { chessTimeRemaining } from "./chessClock";
 import { rematchEndMessage, type RematchClosure } from "@/lib/rematchPresentation";
 import { useEffect, useMemo, useState, useRef, useCallback, memo, type CSSProperties } from "react";
 import { Chessboard } from "react-chessboard";
@@ -99,15 +100,15 @@ const ChessClock = memo(function ChessClock({
   useEffect(() => {
     setDisplayMs(serverMs);
     timeoutSentRef.current = false;
-  }, [serverMs]);
+  }, [serverMs, lastTickAt]);
 
   // Self-tick
   useEffect(() => {
     if (!shouldTick || lastTickAt == null) return;
 
+    const started = performance.now();
     const interval = setInterval(() => {
-      const elapsed = Date.now() - lastTickAt;
-      const next = Math.max(0, serverMs - elapsed);
+      const next = chessTimeRemaining(serverMs, lastTickAt, started);
       setDisplayMs(next);
 
       if (next <= 0 && !timeoutSentRef.current) {

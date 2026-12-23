@@ -1,3 +1,4 @@
+import { serverClock } from "@/lib/serverClock";
 import { supabase } from "@/lib/supabase";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -11,6 +12,24 @@ import { getClassroomServerUrl } from "@/lib/classroomServerUrl";
 import { flushTelemetry, installGlobalTelemetry, reportTelemetry, setShellTelemetryTarget } from "./telemetry";
 
 describe("client telemetry queue", () => {
+  it("preserves device timestamps and adds a server estimate for skewed clients", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal("fetch", fetchMock);
+    const estimate = Date.now() + 7200000;
+    const clock = vi.spyOn(serverClock, "now").mockReturnValue(estimate);
+    try {
+      reportTelemetry({ level: "warn", message: "clock-check" });
+      await flushTelemetry();
+      expect(JSON.parse(fetchMock.mock.calls[0][1].body).logs[0]).toMatchObject({
+        timestamp: new Date().toISOString(),
+        context: { estimatedServerMs: estimate },
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("routes classroom and shell errors to the independent classroom service", async () => {
     vi.useFakeTimers();
     const fetchMock = vi.fn().mockResolvedValue({ ok: true });

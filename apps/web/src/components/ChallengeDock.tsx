@@ -1,3 +1,4 @@
+import { sharedNow } from "@/lib/serverClock";
 import { createRecoveryTracker } from "@/utils/flowDiagnostics";
 import { createRealtimeRefresh, legacyPolling } from "@/lib/realtimeRefresh";
 import { useGameNavigation } from "@/hooks/useGameNavigation";
@@ -91,10 +92,10 @@ export function ChallengeDock() {
     document.addEventListener("fullscreenchange", changed);
     return () => document.removeEventListener("fullscreenchange", changed);
   }, []);
-  const [now, setNow] = useState(Date.now());
+  const [now, setNow] = useState(sharedNow);
   const [filter, setFilter] = useState("all");
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    const timer = window.setInterval(() => setNow(sharedNow()), 1000);
     return () => clearInterval(timer);
   }, []);
   const seen = useRef(new Set<string>());

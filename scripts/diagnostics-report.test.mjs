@@ -158,3 +158,16 @@ test("recovery attempts stay separate from launch totals and JSON omits identify
   assert.equal(data.outcomes[1].p95Ms, null);
   assert.doesNotMatch(JSON.stringify(data), /private-account|attempt-secret/);
 });
+
+test("reports peer fallback and direct handoff separately, deduplicating delivery", () => {
+  const clock = (eventId, name) => ({
+    eventId, source: "client", service: "game-server",
+    context: { appArea: "clock" }, message: "Server clock " + name,
+  });
+  const rows = [clock("1", "peer"), clock("2", "peerFallback"),
+    clock("2", "peerFallback"), clock("3", "direct")];
+  const s = summary(rows).services["game-server"];
+  assert.deepEqual([s.clockPeer, s.clockPeerFallback, s.clockDirectAfterPeer], [1, 1, 1]);
+  assert.match(humanReport(rows, { width: 140 }), /1 peer fallbacks/);
+  assert.match(report(rows), /Peer fallbacks/);
+});

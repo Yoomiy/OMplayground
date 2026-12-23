@@ -6,6 +6,8 @@
 
 **More docs:** [`docs/README.md`](docs/README.md) — index of ADRs, ops, and design specs.
 
+**Changing a workflow or background operation?** Follow the [monitoring review](docs/LOGGING.md#monitoring-review) and identify how to verify the outcome after rollout.
+
 **Future multiplayer imports:** [`docs/multiplayer-game-integration.md`](docs/multiplayer-game-integration.md) — agent pipeline, runtime selection, integration contract and acceptance checklists. Its proposed action runtime is forward-looking, not part of the currently implemented stack.
 
 ---

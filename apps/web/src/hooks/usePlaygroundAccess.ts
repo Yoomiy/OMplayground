@@ -1,3 +1,4 @@
+import { sharedNow } from "@/lib/serverClock";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createRealtimeRefresh, legacyPolling } from "@/lib/realtimeRefresh";
 import { supabase } from "@/lib/supabase";
@@ -127,7 +128,7 @@ export function usePlaygroundAccess(user: User | null) {
     return () => window.clearTimeout(timer);
   }, [userId, usingLegacy]);
 
-  const schoolNow = result?.schoolNow ?? Date.now;
+  const schoolNow = result?.schoolNow ?? sharedNow;
   const opensAt = result && !result.allowed ? result.opensAt : undefined;
   useEffect(() => {
     if (!userId || opensAt === undefined) return;

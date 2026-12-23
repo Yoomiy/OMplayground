@@ -218,7 +218,7 @@ export function useWobbleSession(sessionId: string, backHref: string) {
         }
         if (
           reconnectBegan &&
-          Date.now() - reconnectBegan < 90_000 &&
+          performance.now() - reconnectBegan < 90_000 &&
           [
             "CONNECTION_FAILED",
             "SESSION_RECOVERING",
@@ -300,7 +300,7 @@ export function useWobbleSession(sessionId: string, backHref: string) {
       }
       if (message.kind === "disconnected" && !terminal) {
         setAdmitted(false);
-        reconnectBegan ||= Date.now();
+        reconnectBegan ||= performance.now();
         startup.joining();
         setStatus("החיבור נקטע. מתחבר מחדש…");
         retryTimer = setTimeout(() => void launch(), 1000);

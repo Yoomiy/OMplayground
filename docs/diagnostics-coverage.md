@@ -6,6 +6,7 @@ This inventory describes the code in this checkout. Confirm which builds are dep
 
 | Flow | What we can establish | What remains uncertain |
 | --- | --- | --- |
+| Clock sync and auth correction | [Clock evidence](#clock-evidence) records significant discrepancies and changes in availability | No complete sync denominator, adapter activation count or per-tab refresh outcome |
 | Sign-in and refresh | Supabase Auth requests, [session lookup errors](../apps/web/src/hooks/useAuth.tsx), expired JWT save retries and their outcomes, expiry flags on social recovery | [Password retries](../apps/web/src/lib/password.ts) can produce multiple requests per sign-in. No common ID links sign-in to the eventual access decision or abandonment. |
 | Board multiplayer | [JOIN_ROOM acknowledgement](../apps/game-server/src/index.ts) duration and result, [client failures](../apps/web/src/game/GameSessionContainer.tsx), socket lifecycle and [first board commit](../apps/web/src/utils/flowDiagnostics.ts) paired with admission | A React commit cannot prove visibility or input. Joining again can reflect reconnection. |
 | Board voice | Token outcome, [browser connection errors](../apps/web/src/hooks/useGameVoiceChat.ts) and LiveKit events | An issued token does not establish that a participant heard audio. |
@@ -48,6 +49,41 @@ Use the following rules for the first post-rollout comparison. Choose comparable
    For boards, match `BOARD_STARTUP_STARTED` to rendered, load failure or exit. Compare `admittedMs` and `renderedMs` from the same start. Either milestone can arrive first.
 3. **Other flows.** Count distinct affected accounts when identified and report anonymous events separately. Compare operation errors with matching server outcomes where possible. Keep social refresh errors separate from user actions, token issuance separate from admission, and persistence separate from render or playback.
 4. **Delivery quality.** Split by destination, deduplicate event IDs, inspect rate limiting, drops and clock skew. Compare raw counts alongside coverage. A decline in delivered errors alone cannot demonstrate improvement.
+
+### Clock evidence
+
+For the [clock implementation](clock-skew.md), filter raw Railway JSONL for
+`source === "client"` and `context.appArea === "clock"` on the receiving
+service. Check the web build and time window first. These messages describe
+transitions in a page, so the same child can produce several.
+
+| Message | Meaning |
+| --- | --- |
+| `Server clock skew` | Device time differs by at least one minute. `context.offsetMinutes` is rounded device time minus estimated server time. |
+| `Server clock unavailable` | A health sample failed or was unusable. A previous sample may still exist. |
+| `Server clock peer` | The tab switched to a peer estimate. Its own request can still succeed. |
+| `Server clock peerFallback` | The health request failed or was unusable while a fresh peer estimate was available. |
+| `Server clock direct` | A direct health or database sample replaced peer time. This may be a normal startup handoff. |
+| `Server clock restored` | A usable sample followed unavailability, or skew dropped below one minute. This does not confirm a successful authentication refresh. |
+
+At 30 seconds of skew the adapter can already translate expiry on reads and
+other delivered events can include `context.estimatedServerMs`. The standalone
+skew warning has a higher threshold. Keep `clientTimestamp` and server
+`receivedAt` distinct. The report's clock-or-delivery gap includes delayed
+uploads, so it cannot count corrected devices. Supabase Auth requests can
+show refresh responses but cannot establish which tab used a corrected
+expiry or whether the next protected operation succeeded. Ordinary sync
+success and sync latency are not separately reported.
+
+The delivery section of the local report counts transitions into peer time,
+health failures covered by peer time, and switches back to direct time per
+destination. JSON keys under each service are `clockPeer`, `clockPeerFallback`
+and `clockDirectAfterPeer`. These counters can overlap. A delayed peer after
+a failed request may produce an unavailable event followed by peer adoption.
+Do not infer affected children, authentication outcomes or ratios of successful
+requests from these counts.
+Revisit these limits using the [monitoring review](LOGGING.md#monitoring-review)
+when changing the implementation.
 
 ### Running the local report
 

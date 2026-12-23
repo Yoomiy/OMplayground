@@ -17,7 +17,7 @@ const gameServer = import.meta.env.VITE_GAME_SERVER_URL?.trim() ||
 if (gameServer) {
   const dispose = serverClock.install(gameServer.replace(/\/$/, "") + "/health", (event, offsetMinutes) => {
     reportTelemetry({
-      level: event === "restored" ? "info" : "warn",
+      level: ["restored", "peer", "direct"].includes(event) ? "info" : "warn",
       message: "Server clock " + event,
       context: { appArea: "clock", offsetMinutes },
     });

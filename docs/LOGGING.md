@@ -8,6 +8,50 @@ The current implementation lives in `packages/observability`. The older
 `tmp/logging_coverage_prototype.md` explains the original design, but this file
 is the maintained contributor contract.
 
+## Monitoring review
+
+For new **and changed** flows, including silent work such as retries, auth
+refresh, clock sync and fallback, start with one question an operator will
+need to answer after deployment. For example, did children who needed a
+session refresh actually resume saving? A successful refresh alone cannot
+answer that question.
+
+### Choose the right evidence
+
+| Question | Where to look and what to maintain |
+| --- | --- |
+| What was a child doing in the Playground? | [Playground analytics](playground-analytics.md) covers authenticated kid activity inside the access gate. Review route classification, state transitions, the reporting RPC and the dashboard together. Background jobs must never create visits or extend play time. |
+| Did the operation work, how long did it take, and did recovery help? | Use existing browser telemetry or service logs. Trace delivery to the owning service, including pre-login and anonymous cases. Check [diagnostics coverage](diagnostics-coverage.md) and the [local report](../scripts/diagnostics-report.mjs). |
+| Did a privileged action change durable state? | Follow the audit rules below. A browser event cannot establish that the change committed. |
+
+A feature can need several kinds of evidence. Reuse existing coverage when it
+already answers the question. Record any deliberate gaps and their impact.
+
+### Verify the path from action to report
+
+1. Identify the unit being counted (attempt, tab, session or account), the
+   start or denominator, the final outcome and the expected volume. Separate
+   a retry from a new user action. For frequent work prefer transitions or
+   bounded summaries. Never count a background tick as a user action.
+2. Check both ends of the event. Follow the producer through routing,
+   sanitization and ingestion to the stored fields. Use safe correlation IDs
+   and elapsed time. Keep credentials, tokens and user content out of fixtures
+   and logs. Use the existing privacy rules below.
+3. Exercise success, failure and recovery where applicable. Check a missing
+   terminal event and a duplicate delivery when counting attempts. Keep
+   unknown outcomes separate from successes. For activity changes verify
+   multiple tabs and the exclusions in the dashboard guide.
+4. If a report is meant to answer the question, update its parser, summaries
+   and tests in the same change. Check readable and JSON output with synthetic
+   events. If only raw logs contain the evidence, give the exact filter in
+   the coverage inventory. Run `node scripts/diagnostics-report.test.mjs`
+   for report changes. The [dashboard checks](playground-analytics.md#keeping-integration-in-sync)
+   cover the separate activity pipeline.
+5. In the handoff, state what to look for, where, which checks ran and what
+   remains unobservable. Distinguish local tests from deployed evidence.
+   After rollout compare like builds and time windows, including delivery
+   loss, anonymous traffic and sample size. See [incident triage](production-troubleshooting.md).
+
 ## 1. Decide what the feature needs
 
 For each new flow, answer all of these questions during implementation and
@@ -432,6 +476,10 @@ and durable state must describe the same outcome.
 
 ## 8. Merge checklist for a new feature/process
 
+- [ ] The [monitoring review](#monitoring-review) identifies the rollout question,
+      evidence source and any gaps, including changed background behavior.
+- [ ] Relevant reporting paths and fixtures were checked. The coverage inventory
+      and activity guide reflect changes to what operators can measure.
 - [ ] Important lifecycle boundaries and terminal failure modes are identified.
 - [ ] Operational versus durable-audit destination is chosen deliberately.
 - [ ] Stable event names, correct levels, and safe context fields are present.

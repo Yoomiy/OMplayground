@@ -6,6 +6,9 @@ Canonical product + architecture guide: **[`ARCHITECTURE.md`](../ARCHITECTURE.md
 
 | Doc | Purpose |
 |-----|---------|
+| [Monitoring review](LOGGING.md#monitoring-review) | Start here when changing a flow. Choose the evidence and verify the resulting report. |
+| [Playground dashboard](playground-analytics.md) | Kid activity, time accounting, exclusions and integration tests |
+| [Clock correction](clock-skew.md) | Time sources, authentication adapter, failure modes and verification |
 | [Production troubleshooting](production-troubleshooting.md) | Correlating reports across services and investigating slow launches and regional failures |
 | [Diagnostics coverage](diagnostics-coverage.md) | Available evidence, gaps, rollout validation and planned instrumentation |
 | [Deployment checks](deployment-checks.md) | CI gates and manual rollout checks |

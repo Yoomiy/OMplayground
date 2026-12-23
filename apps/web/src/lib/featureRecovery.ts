@@ -31,7 +31,7 @@ export class FeatureRetryGate {
 
   allows(manual = false): boolean {
     if (manual) this.success();
-    return !this.blocked && Date.now() >= this.retryAt;
+    return !this.blocked && performance.now() >= this.retryAt;
   }
 
   success(): void {
@@ -42,6 +42,6 @@ export class FeatureRetryGate {
 
   fail(error: unknown): void {
     this.blocked = error instanceof FeatureRequestError && error.unavailable;
-    this.retryAt = Date.now() + Math.min(60_000, 5000 * 2 ** Math.min(this.failures++, 4));
+    this.retryAt = performance.now() + Math.min(60_000, 5000 * 2 ** Math.min(this.failures++, 4));
   }
 }

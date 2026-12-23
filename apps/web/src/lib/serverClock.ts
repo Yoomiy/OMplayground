@@ -2,10 +2,18 @@
 // wake-up signal because performance.now() can pause during system sleep.
 const JUMP_MS = 5_000;
 const RESUME_AGE_MS = 300_000;
-type Reporter = (event: "skew" | "unavailable" | "restored", offsetMinutes?: number) => void;
+const PEER_GRACE_MS = 150;
+const MAX_PEER_OFFSET_MS = 7 * 86_400_000;
+type Reporter = (event: "skew" | "unavailable" | "restored" | "peer" | "direct" | "peerFallback", offsetMinutes?: number) => void;
 
 export function createServerClock() {
-  let anchor: { start: number; end: number; time: number; wall: number } | undefined;
+  let anchor: { start: number; end: number; time: number; wall: number; peer: boolean } | undefined;
+  const listeners = new Set<() => void>();
+  function subscribe(listener: () => void) {
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+  }
+
   let pending: Promise<void> | undefined;
   let endpoint: string | undefined;
   let report: Reporter | undefined;
@@ -14,14 +22,51 @@ export function createServerClock() {
   let skewed = false;
   let jumpChecked = false;
 
+  let channel: BroadcastChannel | undefined;
+  let signalSample: (() => void) | undefined;
+  let sampleReady: Promise<void> | undefined;
+
+  function send(message: object) {
+    try { channel?.postMessage(message); } catch { /* Optional on restricted browsers. */ }
+  }
+
+  function share() {
+    if (!anchor || anchor.peer || jumped() || performance.now() - anchor.end > RESUME_AGE_MS) return;
+    // timeOrigin puts each tab's monotonic readings on a common timeline.
+    send({ kind: "sample", at: performance.timeOrigin + anchor.end, time: anchor.time, wall: anchor.wall });
+  }
+
+  function receive({ data }: MessageEvent) {
+    if (data?.kind === "request") return share();
+    if (data?.kind !== "sample" || !Number.isFinite(data.at) ||
+        !Number.isFinite(data.time) || !Number.isFinite(data.wall)) return;
+    const end = performance.now();
+    const age = performance.timeOrigin + end - data.at;
+    if (!Number.isFinite(age) || age < -1 || age > RESUME_AGE_MS ||
+        Math.abs(Date.now() - data.wall - age) > JUMP_MS ||
+        Math.abs(data.time - data.wall) > MAX_PEER_OFFSET_MS) return;
+    if (anchor && !jumped() && (end - anchor.end <= RESUME_AGE_MS || end - age <= anchor.end)) return;
+    setSample(end, end - age, data.time, data.wall, true);
+  }
+
   function observe(serverNowMs: unknown, start: number) {
     const end = performance.now();
     if (typeof serverNowMs !== "number" || !Number.isSafeInteger(serverNowMs) ||
         serverNowMs <= 0 || serverNowMs > 8.64e15 || !Number.isFinite(start) ||
-        start > end || end - start > 8000 || (anchor && start < anchor.start)) return false;
-    const time = serverNowMs + (end - start) / 2;
-    const wall = Date.now();
-    anchor = { start, end, time, wall };
+        start > end || end - start > 8000 || (anchor && !anchor.peer && start < anchor.start)) return false;
+    setSample(start, end, serverNowMs + (end - start) / 2, Date.now(), false);
+    return true;
+  }
+
+  // Preserve the original measurement instant so a peer cannot extend freshness.
+  function setSample(start: number, end: number, time: number, wall: number, peer: boolean) {
+    const corrected = !anchor || Math.abs(time - (anchor.time + end - anchor.end)) > 500;
+    const wasPeer = anchor?.peer;
+    anchor = { start, end, time, wall, peer };
+    signalSample?.();
+    if (!peer) share();
+    if (peer && !wasPeer) report?.("peer");
+    if (!peer && wasPeer) report?.("direct");
     jumpChecked = false;
     const offset = wall - time;
     const significant = Math.abs(offset) >= 60_000;
@@ -29,7 +74,7 @@ export function createServerClock() {
     if (unavailable || (skewed && !significant)) report?.("restored");
     unavailable = false;
     skewed = significant;
-    return true;
+    if (corrected) listeners.forEach(listener => listener());
   }
 
   function sync() {
@@ -44,21 +89,35 @@ export function createServerClock() {
     lastAttempt = start;
     const url = endpoint;
     const previous = anchor;
+    sampleReady = new Promise<void>(resolve => { signalSample = resolve; });
+    const ask = channel && (!anchor || jump || start - anchor.end > RESUME_AGE_MS);
+    if (ask) send({ kind: "request" });
     pending = (async () => {
       try {
         const response = await fetch(url, {
-          credentials: "omit", cache: "no-store", signal: AbortSignal.timeout(5000),
+          credentials: "omit", cache: "no-store", signal: AbortSignal.timeout(2000),
         });
         if (response.ok) {
           const data = await response.json();
-          if (anchor !== previous || observe(data.serverNowMs, start)) return;
+          if ((anchor !== previous && !anchor?.peer) || observe(data.serverNowMs, start)) return;
         }
       } catch { /* Offline or older server. Keep the last usable sample. */ }
-      if (previous === anchor && !unavailable) {
+      // Give an already open tab a short chance to answer a fast HTTP failure.
+      const grace = PEER_GRACE_MS - (performance.now() - start);
+      if (ask && previous === anchor && grace > 0) {
+        await Promise.race([sampleReady, new Promise(resolve => setTimeout(resolve, grace))]);
+      }
+      if (anchor?.peer && !jumped() && performance.now() - anchor.end <= RESUME_AGE_MS) {
+        report?.("peerFallback");
+      } else if (previous === anchor && !unavailable) {
         unavailable = true;
         report?.("unavailable");
       }
-    })().finally(() => { pending = undefined; });
+    })().finally(() => {
+      pending = undefined;
+      signalSample = undefined;
+      sampleReady = undefined;
+    });
     return pending;
   }
 
@@ -73,9 +132,25 @@ export function createServerClock() {
     return Math.floor(anchor.time + (performance.now() - anchor.end));
   }
 
+  // Expiry comparisons can wait for the initial sample or a wake-up check.
+  // Never initiate a request for each session read, even when offline.
+  async function sessionNow() {
+    if (!anchor || jumped() || performance.now() - anchor.end > RESUME_AGE_MS) {
+      if (!pending && !jumpChecked && jumped()) void sync();
+      if (pending && sampleReady) await Promise.race([pending, sampleReady]);
+    }
+    return now() ?? Date.now();
+  }
+
   function install(url: string, reporter: Reporter) {
     endpoint = url;
     report = reporter;
+    try {
+      if (window.BroadcastChannel) {
+        channel = new window.BroadcastChannel("playground-clock-v1:" + url);
+        channel.onmessage = receive;
+      }
+    } catch { /* Use independent samples if cross-tab messaging is disabled. */ }
     const resume = () => {
       if (!document.hidden && (!anchor || jumped() || performance.now() - anchor.end > RESUME_AGE_MS))
         void sync();
@@ -94,12 +169,19 @@ export function createServerClock() {
       window.removeEventListener("focus", resume);
       window.removeEventListener("pageshow", resume);
       document.removeEventListener("visibilitychange", resume);
+      channel?.close();
+      channel = undefined;
       endpoint = undefined;
       report = undefined;
     };
   }
 
-  return { install, now, observe, sync };
+  return { install, now, observe, sync, sessionNow, subscribe };
 }
 
 export const serverClock = createServerClock();
+
+/** Compare server deadlines without changing the browser's wall clock. */
+export function sharedNow() {
+  return serverClock.now() ?? Date.now();
+}

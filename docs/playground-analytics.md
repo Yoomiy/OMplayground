@@ -16,6 +16,14 @@ The existing game-server cleanup timer invokes the service-role-only `maintain_p
 - The day filter uses Jerusalem time. A single date can be narrowed using the current schedule, including class exceptions when both grade and gender are selected. Historical schedules are not reconstructed.
 - Browser delivery is best effort. Events use relative ages against database time, 30-second batching, bounded retries and roughly five-minute checkpoints timed from sampling, including time spent on retries. A crash can leave a connection visible for six minutes, then usage ends at the last report. The health view totals samples, batches, failed requests and dropped samples from tabs that reported within the last 24 hours. The counters span each tab’s lifetime and arrive with the next successful batch. A tab that never recovers cannot report its final losses. Inspect game-server telemetry for delivery failures. Treat the dashboard as an estimate, unsuitable for attendance enforcement or auditing.
 
+## Background operations
+
+Clock synchronization, token refresh, retry timers and passive network recovery
+do not constitute kid activity. A child can be playing during a refresh. Keep
+the current activity unless their visible state changes. Diagnose the refresh
+through [operational evidence](LOGGING.md#monitoring-review). Pre-login failures
+cannot be counted from this dashboard.
+
 ## Keeping integration in sync
 
 The allowed kid branch of Protected owns the collection lifecycle. Navigation classification uses gameActivityForPath. No analytics code subscribes to classroom channels, requests attendance, or broadcasts what a kid is doing. SQL resolves room ownership and game identity. Only rooms with null classroom_id qualify. System health scopes room and connection counts to the Playground. Event rates, errors and latency describe the shared server process.

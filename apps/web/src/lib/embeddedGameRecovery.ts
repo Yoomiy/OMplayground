@@ -36,7 +36,7 @@ export function createEmbeddedRecovery(options: {
   let failed = false;
   let settled = false;
   let responseId: string | undefined;
-  const began = Date.now();
+  const began = performance.now();
   const appAsset = appEntryAsset();
   const milestones: Record<string, number> = {};
   let frameOrigin: string | undefined;
@@ -45,7 +45,7 @@ export function createEmbeddedRecovery(options: {
   const identity = { game: options.game, attemptId: options.attemptId };
   const mark = (name: "config" | "mounted" | "loaded" | "bootstrap" | "ready" | "launch" | "response" | "live") => {
     if (failed || settled || options.signal.aborted || milestones[name] !== undefined) return;
-    milestones[name] = Date.now() - began;
+    milestones[name] = Math.round(performance.now() - began);
     record(`game_${name}`, {
       ...identity,
       origin: name === "mounted" ? (frameOrigin === options.origin ? "service" : "app") : undefined,
@@ -83,7 +83,7 @@ export function createEmbeddedRecovery(options: {
           ...(frameOrigin ? { frameOrigin } : {}),
           ...(gameRelease ? { gameRelease } : {}),
           ...(!settled && (code || stage === "live") ? { startupMs: { ...milestones } } : {}),
-          elapsedMs: Date.now() - began,
+          elapsedMs: Math.round(performance.now() - began),
           ...(code ? { code } : {}),
           ...(status ? { httpStatus: status } : {}),
           ...(responseId ? { serviceRequestId: responseId } : {}),

@@ -40,3 +40,10 @@ test('voxel browser imports are checked when the shared activity export changes'
     assert.equal(selectChecks([file]).voxel, true, file);
   }
 });
+
+test('clock-only changes run the platform contract tests', () => {
+  for (const path of ['apps/web/src/lib/serverClock.ts',
+    'apps/web/src/lib/authClock.test.ts', 'apps/web/src/lib/recessClock.test.ts']) {
+    assert.deepEqual(selectChecks([path]), { platform: true, rocket: false, wobble: false, voxel: false });
+  }
+});

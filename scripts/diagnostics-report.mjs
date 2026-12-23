@@ -57,6 +57,9 @@ export function analyze(rows) {
       rateLimited: 0,
       dropped: 0,
       skewOrLate: 0,
+      clockPeer: 0,
+      clockPeerFallback: 0,
+      clockDirectAfterPeer: 0,
     }));
     stats.rows++;
     if (row.source !== "client") continue;
@@ -72,6 +75,11 @@ export function analyze(rows) {
       if (ms(row.delivery?.[name])) stats[name] += row.delivery[name];
     if (Math.abs(row.deliveryDelayMs) > 30000) stats.skewOrLate++;
     const c = row.context;
+    if (c?.appArea === "clock") {
+      if (row.message === "Server clock peer") stats.clockPeer++;
+      if (row.message === "Server clock peerFallback") stats.clockPeerFallback++;
+      if (row.message === "Server clock direct") stats.clockDirectAfterPeer++;
+    }
     const build = safe(c?.appAsset);
     builds.set(build, (builds.get(build) ?? 0) + 1);
     if (
@@ -265,8 +273,8 @@ export function report(rows) {
     "",
     "## Delivery",
     "",
-    "| Destination | Service rows | Browser events | Duplicates removed | Missing IDs | Anonymous events | Send failures | Of which 429 | Dropped | Absolute delay over 30s |",
-    "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+    "| Destination | Service rows | Browser events | Duplicates removed | Missing IDs | Anonymous events | Send failures | Of which 429 | Dropped | Absolute delay over 30s | Peer samples accepted | Peer fallbacks | Direct after peer |",
+    "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
   );
   for (const [service, s] of services)
     lines.push("| " + [service, ...Object.values(s)].join(" | ") + " |");
@@ -503,6 +511,8 @@ export function humanReport(rows, { width = 88, color = false } = {}) {
   for (const [service, s] of Object.entries(data.services)) {
     line(service + " · " + s.clients + " browser events", "1");
     if (!s.clients) continue;
+    if (s.clockPeer || s.clockPeerFallback || s.clockDirectAfterPeer)
+      line(`  Clock events · ${s.clockPeer} peer samples accepted · ${s.clockPeerFallback} peer fallbacks · ${s.clockDirectAfterPeer} direct after peer`);
     line(
       `  ${s.failures} failed sends (${s.rateLimited} rate limited) · ${s.dropped} dropped`,
       s.failures || s.dropped ? "33" : null,

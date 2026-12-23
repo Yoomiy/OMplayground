@@ -27,7 +27,10 @@ function selectChecks(files) {
       /^apps\/web\/tools\/(game-logic-source|voxel-.*-browser)\.ts$/.test(file) ||
       /^packages\/game-logic\/src\/(index|playgroundActivity)\.ts$/.test(file)
     ),
-    platform: shared || files.some(file => file.startsWith('apps/game-server/') || analyticsPaths.some(pattern => pattern.test(file))),
+    platform: shared || files.some(file =>
+      file.startsWith('apps/game-server/') || analyticsPaths.some(pattern => pattern.test(file)) ||
+      /^apps\/web\/src\/lib\/(authClock|serverClock|recessClock|sharedDeadlines)\./.test(file)
+    ),
     rocket: shared || files.some(file => /^(games\/rocket-arena\/|apps\/web\/src\/(game\/Rocket|hooks\/useRocket|lib\/rocketProtocol))/.test(file)),
     wobble: shared || files.some(file => /^(games\/wobble-rush\/|apps\/web\/src\/(game\/Wobble|hooks\/useWobble|lib\/wobbleProtocol))/.test(file)),
   };

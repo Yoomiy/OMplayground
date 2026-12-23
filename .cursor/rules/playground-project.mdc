@@ -5,6 +5,8 @@ alwaysApply: true
 
 # The Playground — Project & Delivery
 
+**Monitoring:** For changed workflows, retries and background operations, follow the [monitoring review](../../docs/LOGGING.md#monitoring-review). Verify the report or raw log filter, keep technical events out of kid activity counts, and state coverage gaps in the handoff.
+
 **Canonical overview:** [`ARCHITECTURE.md`](../../ARCHITECTURE.md). **Doc index:** [`docs/README.md`](../../docs/README.md).
 
 ## Stack & deployment

@@ -1,3 +1,4 @@
+import { serverClock, sharedNow } from "@/lib/serverClock";
 import { createRealtimeRefresh, legacyPolling } from "@/lib/realtimeRefresh";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
@@ -33,7 +34,8 @@ function compareActivity(left: MyPausedGameRow, right: MyPausedGameRow) {
  */
 export function useMyPausedGames(userId: string | undefined, gender: "boy" | "girl" | undefined) {
   const [rows, setRows] = useState<MyPausedGameRow[]>([]);
-  const [now, setNow] = useState(Date.now);
+  const [now, setNow] = useState(sharedNow);
+  useEffect(() => serverClock.subscribe(() => setNow(sharedNow())), []);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const requestVersion = useRef(0);
@@ -45,7 +47,7 @@ export function useMyPausedGames(userId: string | undefined, gender: "boy" | "gi
   const replaceRows = useCallback((next: MyPausedGameRow[]) => {
     rowsRef.current = next;
     setRows(next);
-    setNow(Date.now());
+    setNow(sharedNow());
   }, []);
   const userIdRef = useRef<string | undefined>(userId);
   userIdRef.current = userId;
@@ -181,7 +183,7 @@ export function useMyPausedGames(userId: string | undefined, gender: "boy" | "gi
       .map((row) => Date.parse(row.voxel_presence_expires_at ?? ""))
       .filter((deadline) => deadline > now);
     if (!deadlines.length) return;
-    const timer = window.setTimeout(() => setNow(Date.now()), Math.max(0, Math.min(...deadlines) - Date.now()));
+    const timer = window.setTimeout(() => setNow(sharedNow()), Math.max(0, Math.min(...deadlines) - sharedNow()));
     return () => window.clearTimeout(timer);
   }, [rows, now]);
   const visibleRows = rows.map((row) => freshSessionPresence(row, now)).filter((row) =>

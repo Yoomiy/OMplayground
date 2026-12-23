@@ -51,7 +51,7 @@ jobs:
           --workspace @playground/web
       - run: npm test --workspace @playground/game-logic -- --runInBand recessSchedule
       - run: npm test --workspace @playground/game-server -- --runInBand recessEnd lifecycle leaveRoom
-      - run: npm test --workspace @playground/web -- src/lib/recessAccess.test.ts src/lib/realtimeRefresh.test.ts src/lib/playgroundActivity.test.ts src/lib/adminStats.test.ts src/lib/soloStartup.test.ts src/lib/gameNavigation.test.ts src/game/voxel/session-projection.test.ts
+      - run: npm test --workspace @playground/web -- src/lib/authClock.test.ts src/lib/sharedDeadlines.test.ts src/lib/serverClock.test.ts src/lib/recessClock.test.ts src/lib/recessAccess.test.ts src/lib/realtimeRefresh.test.ts src/lib/playgroundActivity.test.ts src/lib/adminStats.test.ts src/lib/soloStartup.test.ts src/lib/gameNavigation.test.ts src/game/voxel/session-projection.test.ts
         env:
           VITE_SUPABASE_URL: https://school.invalid
           VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_fixture

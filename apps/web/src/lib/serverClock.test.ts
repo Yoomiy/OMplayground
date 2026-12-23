@@ -112,3 +112,108 @@ it("retries on immediate reconnect after an offline startup", async () => {
   expect(clock.now()).toBe(epoch);
   expect(fetch).toHaveBeenCalledTimes(2);
 });
+
+it("holds a saved session for the shared startup sample and falls back if unavailable", async () => {
+  const { clock, fetch, install } = setup();
+  expect(await clock.sessionNow()).toBe(Date.now());
+  fetch.mockResolvedValueOnce(sample(epoch));
+  install();
+  expect(await Promise.all([clock.sessionNow(), clock.sessionNow()])).toEqual([epoch, epoch]);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("re-arms deadline listeners on first sync and wake, skipping minor timing noise", () => {
+  const { clock } = setup();
+  const listener = vi.fn();
+  const stop = clock.subscribe(listener);
+  clock.observe(epoch, 0);
+  clock.observe(epoch + 10, 0);
+  clock.observe(epoch + 3600000, 0);
+  stop();
+  clock.observe(epoch + 7200000, 0);
+  expect(listener).toHaveBeenCalledTimes(2);
+});
+
+function peerSetup() {
+  const fixture = setup();
+  class TestChannel {
+    static current: TestChannel;
+    constructor() { TestChannel.current = this; }
+    onmessage?: (event: { data: unknown }) => void;
+    postMessage = vi.fn();
+    close = vi.fn();
+  }
+  Object.assign(window, { BroadcastChannel: TestChannel });
+  function receive(age = 0, time = epoch, wall = Date.now() - age) {
+    TestChannel.current.onmessage?.({ data: {
+      kind: "sample", at: performance.timeOrigin + performance.now() - age,
+      time, wall,
+    } });
+  }
+  return { ...fixture, receive, channel: () => TestChannel.current };
+}
+
+it("releases a waiting session on a peer response and always prefers the direct sample", async () => {
+  const { clock, install, fetch, report, receive, channel } = peerSetup();
+  let finish!: (value: Response) => void;
+  fetch.mockReturnValue(new Promise<Response>(resolve => { finish = resolve; }));
+  const stop = install();
+  const waiting = clock.sessionNow();
+  receive(12000, epoch - 12000);
+  expect(await waiting).toBe(epoch);
+  channel().onmessage?.({ data: { kind: "request" } });
+  expect(channel().postMessage.mock.calls).toEqual([[{ kind: "request" }]]);
+  finish(sample(epoch + 5000));
+  await clock.sync();
+  expect(report).toHaveBeenCalledWith("direct");
+  receive();
+  expect(clock.now()).toBe(epoch + 5000);
+  channel().onmessage?.({ data: { kind: "request" } });
+  expect(channel().postMessage).toHaveBeenLastCalledWith({
+    kind: "sample", time: epoch + 5000, wall: Date.now(), at: performance.timeOrigin,
+  });
+  stop();
+  expect(channel().close).toHaveBeenCalledOnce();
+});
+
+it("accepts a peer after fast failure and hands off to a concurrent database sample", async () => {
+  const { clock, install, fetch, report, receive } = peerSetup();
+  fetch.mockRejectedValue(new Error("offline"));
+  const stop = install();
+  const waiting = clock.sessionNow();
+  await vi.advanceTimersByTimeAsync(50);
+  receive(0, epoch + 50);
+  expect(await waiting).toBe(epoch + 50);
+  await clock.sync();
+  expect(report).toHaveBeenCalledWith("peerFallback");
+  expect(clock.observe(epoch + 1000, 0)).toBe(true);
+  expect(clock.now()).toBe(epoch + 1025);
+  expect(report).toHaveBeenCalledWith("direct");
+  stop();
+});
+
+it("ignores expired, future, non-finite and wall-discontinuous peer samples", async () => {
+  const { clock, install, fetch, report, receive } = peerSetup();
+  fetch.mockRejectedValue(new Error("offline"));
+  const stop = install();
+  const waiting = clock.sessionNow();
+  receive(300001);
+  receive(-1000);
+  receive(0, NaN);
+  receive(0, epoch, Date.now() - 10000);
+  receive(0, epoch + 30 * 86400000);
+  expect(clock.now()).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(150);
+  expect(await waiting).toBe(Date.now());
+  expect(report).toHaveBeenCalledWith("unavailable");
+  stop();
+});
+
+it("continues independent sync when the browser disallows messaging", async () => {
+  const { clock, install, fetch } = setup();
+  Object.assign(window, { BroadcastChannel: class { constructor() { throw new Error("denied"); } } });
+  fetch.mockResolvedValue(sample(epoch));
+  const stop = install();
+  expect(await clock.sessionNow()).toBe(epoch);
+  stop();
+});
