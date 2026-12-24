@@ -21,6 +21,12 @@ if (gameServer) {
       message: "Server clock " + event,
       context: { appArea: "clock", offsetMinutes },
     });
+  }, (details) => {
+    reportTelemetry({
+      level: details.outcome === "ok" || details.outcome === "superseded" ? "info" : "warn",
+      message: "Clock health request finished",
+      context: { appArea: "clock", event: "CLOCK_HEALTH_RESULT", ...details },
+    });
   });
   import.meta.hot?.dispose(dispose);
 }

@@ -70,7 +70,11 @@ resync, the clock keeps its last anchor, which can be stale after suspension.
 Do not assume freshness for token refresh solely because now() has a value.
 The SDK still initializes independently. Session expiry checks can wait for the
 shared bootstrap or wake-up request (two-second timeout). This leaves headroom
-under the SDK's five-second cross-tab lock acquisition timeout.
+under the SDK's five-second cross-tab lock acquisition timeout. The SDK can
+already hold the browser lock during that storage read. The five seconds
+measure another caller's wait to acquire it. They do not limit the original
+holder's work. See [clock and session traces](diagnostics-coverage.md#did-clock-synchronization-delay-an-auth-lookup)
+for evidence and limitations.
 
 ## Time sharing between tabs
 

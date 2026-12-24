@@ -171,3 +171,23 @@ test("reports peer fallback and direct handoff separately, deduplicating deliver
   assert.match(humanReport(rows, { width: 140 }), /1 peer fallbacks/);
   assert.match(report(rows), /Peer fallbacks/);
 });
+
+test("separates clock outcomes, wait overlap and auth recovery without exposing raw IDs", () => {
+  const row = (eventId, name, context = {}) => ({
+    ...event("private-id", name, context), eventId,
+  });
+  const timeout = row("1", "CLOCK_HEALTH_RESULT", {
+    outcome: "timeout", elapsedMs: 2001, clockAttempt: "secret-a", authWaitAttempt: "secret-a", authWaitMs: 1200,
+  });
+  const rows = [timeout, timeout, row("2", "CLOCK_HEALTH_RESULT", {
+    outcome: "ok", clockAttempt: "secret-b", authWaitAttempt: "secret-a", authWaitMs: 1200,
+  }), row("3", "AUTH_LOOKUP_FAILED", { reason: "lockStolen", authWaitActive: true }),
+  row("4", "AUTH_SESSION_OBSERVED_AFTER_FAILURE")];
+  assert.deepEqual(summary(rows).clock, {
+    health: {timeout: 1, ok: 1}, maxHealthMs: 2001, waits: 1, maxWaitMs: 1200,
+    lookupFailures: 1, stolen: 1, stolenDuringWait: 1, laterSessions: 1,
+  });
+  assert.match(report(rows), /stolen locks 1/);
+  assert.match(humanReport(rows), /timeout 1/);
+  assert.doesNotMatch(JSON.stringify(summary(rows)), /secret-|private-/);
+});

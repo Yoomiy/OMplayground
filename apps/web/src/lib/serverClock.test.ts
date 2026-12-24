@@ -217,3 +217,69 @@ it("continues independent sync when the browser disallows messaging", async () =
   expect(await clock.sessionNow()).toBe(epoch);
   stop();
 });
+
+it.each([
+  ["timeout", () => Promise.reject(new DOMException("sensitive", "TimeoutError"))],
+  ["network", () => Promise.reject(new TypeError("sensitive"))],
+  ["http", () => new Response("sensitive", { status: 503 })],
+  ["invalidJson", () => new Response("sensitive")],
+  ["invalidSample", () => Response.json({ serverNowMs: "sensitive" })],
+  ["aborted", () => Promise.reject(new DOMException("sensitive", "AbortError"))],
+] as const)("traces %s without including raw responses or errors", async (outcome, respond) => {
+  const { clock, fetch, report } = setup();
+  const trace = vi.fn();
+  fetch.mockImplementation(respond);
+  const stop = clock.install("/health", report, trace);
+  await clock.sync();
+  expect(trace).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    outcome, trigger: "startup", clockSource: "device", elapsedMs: 0,
+    ...(outcome === "http" ? { httpStatus: 503 } : {}),
+  }));
+  expect(JSON.stringify(trace.mock.calls)).not.toContain("sensitive");
+  stop();
+});
+
+it("distinguishes an active clock wait from an earlier wait when auth fails", async () => {
+  const { clock, fetch, report } = setup();
+  const trace = vi.fn();
+  let finish!: (value: Response) => void;
+  fetch.mockReturnValue(new Promise<Response>(resolve => { finish = resolve; }));
+  const stop = clock.install("/health", report, trace);
+  vi.advanceTimersByTime(10);
+  const waiting = clock.sessionNow();
+  vi.advanceTimersByTime(175);
+  expect(clock.diagnostics()).toMatchObject({
+    authWaitMs: 175, authWaitActive: true, healthOutcome: "pending",
+  });
+  finish(Response.json({serverNowMs: epoch}, {headers: {"x-railway-request-id": "test-42"}}));
+  await waiting;
+  await clock.sync();
+  expect(trace).toHaveBeenCalledWith(expect.objectContaining({
+    requestId: "test-42", outcome: "ok", elapsedMs: 185, authWaitMs: 175, clockSource: "health",
+  }));
+  vi.advanceTimersByTime(500);
+  expect(clock.diagnostics()).toMatchObject({
+    authWaitMs: 175, authWaitActive: false, authWaitAgeMs: 500, healthOutcome: "ok",
+  });
+  stop();
+});
+
+it("keeps an early peer wait separate from the slow health result", async () => {
+  const { clock, fetch, report, receive } = peerSetup();
+  const trace = vi.fn();
+  let finish!: (response: Response) => void;
+  fetch.mockReturnValue(new Promise<Response>(resolve => { finish = resolve; }));
+  const stop = clock.install("/health", report, trace);
+  const waiting = clock.sessionNow();
+  vi.advanceTimersByTime(15);
+  receive();
+  await waiting;
+  expect(clock.diagnostics().clockSource).toBe("peer");
+  vi.advanceTimersByTime(700);
+  finish(sample(epoch));
+  await clock.sync();
+  expect(trace).toHaveBeenCalledWith(expect.objectContaining({
+    elapsedMs: 715, authWaitMs: 15, authWaitActive: false, clockSource: "health",
+  }));
+  stop();
+});

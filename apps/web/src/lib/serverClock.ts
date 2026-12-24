@@ -6,7 +6,36 @@ const PEER_GRACE_MS = 150;
 const MAX_PEER_OFFSET_MS = 7 * 86_400_000;
 type Reporter = (event: "skew" | "unavailable" | "restored" | "peer" | "direct" | "peerFallback", offsetMinutes?: number) => void;
 
+type Trigger = "startup" | "resume" | "online" | "jump" | "manual";
+type Outcome = "ok" | "superseded" | "timeout" | "network" | "http" | "invalidJson" | "invalidSample" | "aborted";
+type Trace = (context: Record<string, unknown>) => void;
+
 export function createServerClock() {
+  let trace: Trace | undefined;
+  let source = "device";
+  let attempt = "";
+  let lastHealth: { clockAttempt: string; trigger: Trigger; outcome: Outcome | "pending"; elapsedMs?: number } | undefined;
+  let lastWait: { start: number; end?: number; attempt: string } | undefined;
+
+  // A wait belongs to this document. Multiple SDK calls can overlap it.
+  function diagnostics() {
+    const at = performance.now();
+    return {
+      clockSource: source,
+      sampleAgeMs: anchor && Math.max(0, Math.round(at - anchor.end)),
+      clockAttempt: lastHealth?.clockAttempt,
+      healthOutcome: lastHealth?.outcome,
+      healthElapsedMs: lastHealth?.elapsedMs,
+      healthTrigger: lastHealth?.trigger,
+      authWaitAttempt: lastWait?.attempt,
+      authWaitMs: lastWait ? Math.round((lastWait.end ?? at) - lastWait.start) : 0,
+      authWaitActive: !!lastWait && lastWait.end === undefined,
+      authWaitAgeMs: lastWait && Math.round(at - (lastWait.end ?? at)),
+      online: typeof navigator === "undefined" ? undefined : navigator.onLine,
+      visibility: typeof document === "undefined" ? undefined : document.visibilityState,
+    };
+  }
+
   let anchor: { start: number; end: number; time: number; wall: number; peer: boolean } | undefined;
   const listeners = new Set<() => void>();
   function subscribe(listener: () => void) {
@@ -46,20 +75,22 @@ export function createServerClock() {
         Math.abs(Date.now() - data.wall - age) > JUMP_MS ||
         Math.abs(data.time - data.wall) > MAX_PEER_OFFSET_MS) return;
     if (anchor && !jumped() && (end - anchor.end <= RESUME_AGE_MS || end - age <= anchor.end)) return;
-    setSample(end, end - age, data.time, data.wall, true);
+    setSample(end, end - age, data.time, data.wall, "peer");
   }
 
-  function observe(serverNowMs: unknown, start: number) {
+  function observe(serverNowMs: unknown, start: number, origin: "database" | "health" = "database") {
     const end = performance.now();
     if (typeof serverNowMs !== "number" || !Number.isSafeInteger(serverNowMs) ||
         serverNowMs <= 0 || serverNowMs > 8.64e15 || !Number.isFinite(start) ||
         start > end || end - start > 8000 || (anchor && !anchor.peer && start < anchor.start)) return false;
-    setSample(start, end, serverNowMs + (end - start) / 2, Date.now(), false);
+    setSample(start, end, serverNowMs + (end - start) / 2, Date.now(), origin);
     return true;
   }
 
   // Preserve the original measurement instant so a peer cannot extend freshness.
-  function setSample(start: number, end: number, time: number, wall: number, peer: boolean) {
+  function setSample(start: number, end: number, time: number, wall: number, origin: "peer" | "health" | "database") {
+    source = origin;
+    const peer = origin === "peer";
     const corrected = !anchor || Math.abs(time - (anchor.time + end - anchor.end)) > 500;
     const wasPeer = anchor?.peer;
     anchor = { start, end, time, wall, peer };
@@ -77,7 +108,7 @@ export function createServerClock() {
     if (corrected) listeners.forEach(listener => listener());
   }
 
-  function sync() {
+  function sync(trigger: Trigger = "manual") {
     if (pending) return pending;
     const start = performance.now();
     if (!endpoint) return;
@@ -89,19 +120,45 @@ export function createServerClock() {
     lastAttempt = start;
     const url = endpoint;
     const previous = anchor;
+    const clockAttempt = attempt = globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2);
+    lastHealth = { clockAttempt, trigger, outcome: "pending" };
     sampleReady = new Promise<void>(resolve => { signalSample = resolve; });
     const ask = channel && (!anchor || jump || start - anchor.end > RESUME_AGE_MS);
     if (ask) send({ kind: "request" });
     pending = (async () => {
+      let outcome: Outcome = "network";
+      let httpStatus: number | undefined;
+      let requestId: string | undefined;
+      let signal: AbortSignal | undefined;
       try {
-        const response = await fetch(url, {
-          credentials: "omit", cache: "no-store", signal: AbortSignal.timeout(2000),
-        });
-        if (response.ok) {
+        signal = AbortSignal.timeout(2000);
+        const response = await fetch(url, { credentials: "omit", cache: "no-store", signal });
+        httpStatus = response.status;
+        const id = response.headers?.get("x-railway-request-id");
+        if (id && /^[a-zA-Z0-9_-]{1,100}$/.test(id)) requestId = id;
+        if (!response.ok) outcome = "http";
+        else {
           const data = await response.json();
-          if ((anchor !== previous && !anchor?.peer) || observe(data.serverNowMs, start)) return;
+          if (anchor !== previous && !anchor?.peer) outcome = "superseded";
+          else outcome = observe(data?.serverNowMs, start, "health") ? "ok" : "invalidSample";
         }
-      } catch { /* Offline or older server. Keep the last usable sample. */ }
+      } catch (error) {
+        const name = error instanceof Error ? error.name : "";
+        if (signal?.aborted || name === "TimeoutError") outcome = "timeout";
+        else if (name === "AbortError") outcome = "aborted";
+        else if (name === "SyntaxError") outcome = "invalidJson";
+      }
+      const elapsedMs = Math.round(performance.now() - start);
+      lastHealth = { clockAttempt, trigger, outcome, elapsedMs };
+      const record = () => {
+        try {
+          trace?.({ ...diagnostics(), trigger, outcome, elapsedMs, httpStatus, requestId });
+        } catch { /* Diagnostic delivery must not prevent a session read. */ }
+      };
+      if (outcome === "ok" || outcome === "superseded") {
+        record();
+        return;
+      }
       // Give an already open tab a short chance to answer a fast HTTP failure.
       const grace = PEER_GRACE_MS - (performance.now() - start);
       if (ask && previous === anchor && grace > 0) {
@@ -113,6 +170,7 @@ export function createServerClock() {
         unavailable = true;
         report?.("unavailable");
       }
+      record();
     })().finally(() => {
       pending = undefined;
       signalSample = undefined;
@@ -128,7 +186,7 @@ export function createServerClock() {
   function now() {
     if (!anchor) return undefined;
     // A failed sample must not turn a ticking UI into a network poll.
-    if (!jumpChecked && jumped()) void sync();
+    if (!jumpChecked && jumped()) void sync("jump");
     return Math.floor(anchor.time + (performance.now() - anchor.end));
   }
 
@@ -136,13 +194,22 @@ export function createServerClock() {
   // Never initiate a request for each session read, even when offline.
   async function sessionNow() {
     if (!anchor || jumped() || performance.now() - anchor.end > RESUME_AGE_MS) {
-      if (!pending && !jumpChecked && jumped()) void sync();
-      if (pending && sampleReady) await Promise.race([pending, sampleReady]);
+      if (!pending && !jumpChecked && jumped()) void sync("jump");
+      if (pending && sampleReady) {
+        // Track the first waiter through a shared wait, including lock loss
+        // before the promise settles. Never call Auth or log from this path.
+        if (!lastWait || lastWait.attempt !== attempt || lastWait.end !== undefined)
+          lastWait = { start: performance.now(), attempt };
+        const wait = lastWait;
+        try { await Promise.race([pending, sampleReady]); }
+        finally { wait.end ??= performance.now(); }
+      }
     }
     return now() ?? Date.now();
   }
 
-  function install(url: string, reporter: Reporter) {
+  function install(url: string, reporter: Reporter, onTrace?: Trace) {
+    trace = onTrace;
     endpoint = url;
     report = reporter;
     try {
@@ -153,17 +220,17 @@ export function createServerClock() {
     } catch { /* Use independent samples if cross-tab messaging is disabled. */ }
     const resume = () => {
       if (!document.hidden && (!anchor || jumped() || performance.now() - anchor.end > RESUME_AGE_MS))
-        void sync();
+        void sync("resume");
     };
     const online = () => {
       if (unavailable) lastAttempt = -Infinity;
-      void sync();
+      void sync("online");
     };
     window.addEventListener("online", online);
     window.addEventListener("focus", resume);
     window.addEventListener("pageshow", resume);
     document.addEventListener("visibilitychange", resume);
-    void sync();
+    void sync("startup");
     return () => {
       window.removeEventListener("online", online);
       window.removeEventListener("focus", resume);
@@ -173,10 +240,11 @@ export function createServerClock() {
       channel = undefined;
       endpoint = undefined;
       report = undefined;
+      trace = undefined;
     };
   }
 
-  return { install, now, observe, sync, sessionNow, subscribe };
+  return { install, now, observe, sync, sessionNow, subscribe, diagnostics };
 }
 
 export const serverClock = createServerClock();

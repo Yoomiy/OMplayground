@@ -6,7 +6,7 @@ This inventory describes the code in this checkout. Confirm which builds are dep
 
 | Flow | What we can establish | What remains uncertain |
 | --- | --- | --- |
-| Clock sync and auth correction | [Clock evidence](#clock-evidence) records significant discrepancies and changes in availability | No complete sync denominator, adapter activation count or per-tab refresh outcome |
+| Clock sync and auth correction | [Clock evidence](#clock-evidence) records health results, clock waits and session lookup failures | No complete sync denominator, adapter activation count or per-tab refresh outcome |
 | Sign-in and refresh | Supabase Auth requests, [session lookup errors](../apps/web/src/hooks/useAuth.tsx), expired JWT save retries and their outcomes, expiry flags on social recovery | [Password retries](../apps/web/src/lib/password.ts) can produce multiple requests per sign-in. No common ID links sign-in to the eventual access decision or abandonment. |
 | Board multiplayer | [JOIN_ROOM acknowledgement](../apps/game-server/src/index.ts) duration and result, [client failures](../apps/web/src/game/GameSessionContainer.tsx), socket lifecycle and [first board commit](../apps/web/src/utils/flowDiagnostics.ts) paired with admission | A React commit cannot prove visibility or input. Joining again can reflect reconnection. |
 | Board voice | Token outcome, [browser connection errors](../apps/web/src/hooks/useGameVoiceChat.ts) and LiveKit events | An issued token does not establish that a participant heard audio. |
@@ -72,8 +72,38 @@ skew warning has a higher threshold. Keep `clientTimestamp` and server
 `receivedAt` distinct. The report's clock-or-delivery gap includes delayed
 uploads, so it cannot count corrected devices. Supabase Auth requests can
 show refresh responses but cannot establish which tab used a corrected
-expiry or whether the next protected operation succeeded. Ordinary sync
-success and sync latency are not separately reported.
+expiry or whether the next protected operation succeeded.
+
+#### Did clock synchronization delay an auth lookup?
+
+Filter delivered browser rows by `context.event`. Include both clock and auth
+areas, including anonymous records. The local report summarizes these events
+in its `clock` JSON section and the readable output.
+
+1. Find `AUTH_LOOKUP_FAILED` with `reason=lockStolen`. Check `lookupMs`,
+   `hasSession`, browser visibility and online status. The event covers the
+   initial AuthProvider lookup. Other SDK operations can acquire the same lock.
+2. Check `authWaitActive`, `authWaitMs` and `authWaitAgeMs`. The last wait
+   belongs to the document and can cover several concurrent readers. Its age
+   is measured from completion, or zero while active. Compare it with lookup
+   duration. An overlap supports investigation but cannot establish causality.
+   This is not a measurement of Web Lock ownership or time in another tab.
+3. Match `authWaitAttempt` to `CLOCK_HEALTH_RESULT.clockAttempt` in context.
+   `clockAttempt` on the failure itself refers to the latest request, which
+   can be different. Inspect `trigger`, `elapsedMs`, `httpStatus`, `clockSource`
+   and `sampleAgeMs`. Outcomes include ok, superseded by a newer direct sample,
+   timeout, aborted, HTTP failure, network failure, invalid JSON and unusable
+   timestamp. A peer can release a reader before HTTP completes. Network errors
+   may include CORS failures. Use `requestId` for Railway HTTP logs only when
+   the browser received a response exposing that header.
+4. Match `lookupId` to `AUTH_SESSION_OBSERVED_AFTER_FAILURE`. Inspect `authEvent`
+   and elapsed time. This could be a later manual login. Verify a separate game
+   readiness event or successful protected request before claiming recovery.
+   Missing events can reflect navigation or dropped telemetry.
+
+The report counts delivered events across the supplied files, including
+separate counts of failures and later observations. It cannot calculate an
+automatic retry success rate. Filter by deployment before comparing windows.
 
 The delivery section of the local report counts transitions into peer time,
 health failures covered by peer time, and switches back to direct time per

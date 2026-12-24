@@ -10,7 +10,9 @@ import {
 } from "react";
 import type { Session, User } from "@supabase/supabase-js";
 import { supabase } from "@/lib/supabase";
-import { reportCaughtError } from "@/utils/telemetry";
+import { createCorrelationId } from "@/utils/correlation";
+import { serverClock } from "@/lib/serverClock";
+import { reportTelemetry } from "@/utils/telemetry";
 
 type AuthContextValue = {
   session: Session | null;
@@ -29,6 +31,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let cancelled = false;
     let authChanged = false;
+    let hasSession = false;
+    let failedAt: number | undefined;
+    const lookupId = createCorrelationId();
+    const started = performance.now();
     const bindFeedback = (id?: string) => {
       if (setFeedbackOwner(id ?? null)) clearBufferedLogs();
     };
@@ -43,7 +49,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       })
       .catch((error) => {
-        reportCaughtError("Authentication session lookup failed", error, { appArea: "auth", operation: "get-session" });
+        if (cancelled) return;
+        failedAt = hasSession ? undefined : performance.now();
+        // Do not forward the SDK error text or stack containing the storage key.
+        const stolen = error instanceof Error && error.message.includes("another request stole it");
+        reportTelemetry({
+          level: "error", message: "Authentication session lookup failed",
+          context: {
+            appArea: "auth", event: "AUTH_LOOKUP_FAILED", lookupId, operation: "get-session",
+            reason: stolen ? "lockStolen" : "other", hasSession,
+            lookupMs: Math.round(performance.now() - started), ...serverClock.diagnostics(),
+          },
+        });
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -51,6 +68,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const { data: sub } = supabase.auth.onAuthStateChange((_event, next) => {
       if (cancelled) return;
       authChanged = true;
+      hasSession = !!next;
+      if (next && failedAt !== undefined) {
+        const elapsedMs = Math.round(performance.now() - failedAt);
+        failedAt = undefined;
+        // Emit outside the SDK callback. Delivery may itself request a session.
+        queueMicrotask(() => reportTelemetry({
+          level: "info", message: "Session observed after lookup failure",
+          context: {
+            appArea: "auth", event: "AUTH_SESSION_OBSERVED_AFTER_FAILURE",
+            lookupId, elapsedMs, authEvent: _event,
+          },
+        }));
+      }
       bindFeedback(next?.user.id);
       setSession(next);
       setUser(next?.user ?? null);

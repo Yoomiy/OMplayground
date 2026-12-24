@@ -37,6 +37,10 @@ function classify({ message, context: c }) {
 }
 
 export function analyze(rows) {
+  const clock = {
+    health: {}, maxHealthMs: 0, waits: 0, maxWaitMs: 0,
+    lookupFailures: 0, stolen: 0, stolenDuringWait: 0, laterSessions: 0,
+  };
   const services = new Map(),
     seen = new Set(),
     attempts = new Map(),
@@ -75,6 +79,24 @@ export function analyze(rows) {
       if (ms(row.delivery?.[name])) stats[name] += row.delivery[name];
     if (Math.abs(row.deliveryDelayMs) > 30000) stats.skewOrLate++;
     const c = row.context;
+    if (c?.event === "CLOCK_HEALTH_RESULT") {
+      const outcome = ["ok", "superseded", "timeout", "network", "http", "invalidJson",
+        "invalidSample", "aborted"].includes(c.outcome) ? c.outcome : "unknown";
+      clock.health[outcome] = (clock.health[outcome] ?? 0) + 1;
+      if (ms(c.elapsedMs)) clock.maxHealthMs = Math.max(clock.maxHealthMs, c.elapsedMs);
+      if (c.clockAttempt && c.clockAttempt === c.authWaitAttempt && ms(c.authWaitMs)) {
+        clock.waits++;
+        clock.maxWaitMs = Math.max(clock.maxWaitMs, c.authWaitMs);
+      }
+    }
+    if (c?.event === "AUTH_LOOKUP_FAILED") {
+      clock.lookupFailures++;
+      if (c.reason === "lockStolen") {
+        clock.stolen++;
+        if (c.authWaitActive === true) clock.stolenDuringWait++;
+      }
+    }
+    if (c?.event === "AUTH_SESSION_OBSERVED_AFTER_FAILURE") clock.laterSessions++;
     if (c?.appArea === "clock") {
       if (row.message === "Server clock peer") stats.clockPeer++;
       if (row.message === "Server clock peerFallback") stats.clockPeerFallback++;
@@ -208,7 +230,7 @@ export function analyze(rows) {
       }
     }
   }
-  return { groups, services, builds, imports, slow, orphans, unlinkedBackups };
+  return { groups, services, builds, imports, slow, orphans, unlinkedBackups, clock };
 }
 
 function percentile(values, p) {
@@ -222,8 +244,20 @@ function percentile(values, p) {
     : sorted[Math.ceil(sorted.length * p) - 1];
 }
 
+function clockLines(clock) {
+  const health = Object.entries(clock.health).map(([name, n]) => name + " " + n);
+  if (!health.length && !clock.lookupFailures && !clock.laterSessions) return [];
+  return [
+    "Health requests · " + (health.join(", ") || "no samples") + " · max " + clock.maxHealthMs + " ms",
+    "Requests with clock waits during session reads · " + clock.waits + " · max " + clock.maxWaitMs + " ms",
+    "Session lookup failures · " + clock.lookupFailures + " · stolen locks " + clock.stolen +
+      " · during a clock wait " + clock.stolenDuringWait,
+    "Sessions observed after lookup failure · " + clock.laterSessions,
+  ];
+}
+
 export function report(rows) {
-  const { groups, services, builds, imports, slow, orphans, unlinkedBackups } =
+  const { groups, services, builds, imports, slow, orphans, unlinkedBackups, clock } =
     analyze(rows);
   const times = rows
     .map((r) => Date.parse(r.timestamp))
@@ -271,6 +305,7 @@ export function report(rows) {
     "",
     "Completion means first state, solo milestone, board commit with admission, or successful recovery. Solo timing excludes the gap between save lookup and module start. P95 requires 20 samples.",
     "",
+    ...clockLines(clock).map(text => "- " + text + "\n"),
     "## Delivery",
     "",
     "| Destination | Service rows | Browser events | Duplicates removed | Missing IDs | Anonymous events | Send failures | Of which 429 | Dropped | Absolute delay over 30s | Peer samples accepted | Peer fallbacks | Direct after peer |",
@@ -308,7 +343,7 @@ export function report(rows) {
 
 // Keep raw account sets, samples and log messages out of all output formats.
 export function summary(rows) {
-  const { groups, services, builds, imports, slow, orphans, unlinkedBackups } =
+  const { groups, services, builds, imports, slow, orphans, unlinkedBackups, clock } =
     analyze(rows);
   const times = rows
     .map((r) => Date.parse(r.timestamp))
@@ -342,6 +377,7 @@ export function summary(rows) {
     outcomes,
     orphans,
     unlinkedBackups,
+    clock,
     services: Object.fromEntries(services),
     builds: Array.from(builds, ([build, events]) => ({
       build,
@@ -506,6 +542,7 @@ export function humanReport(rows, { width = 88, color = false } = {}) {
       }
     }
   }
+  for (const text of clockLines(data.clock)) line(text);
   heading("Telemetry delivery");
   if (!Object.keys(data.services).length) line("No service records.");
   for (const [service, s] of Object.entries(data.services)) {
