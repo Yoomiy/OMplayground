@@ -6,7 +6,7 @@ This inventory describes the code in this checkout. Confirm which builds are dep
 
 | Flow | What we can establish | What remains uncertain |
 | --- | --- | --- |
-| Clock sync and auth correction | [Clock evidence](#clock-evidence) records health results, clock waits and session lookup failures | No complete sync denominator, adapter activation count or per-tab refresh outcome |
+| Clock sync and auth correction | [Clock evidence](#clock-evidence) records health results, rapid refresh protection, startup read recovery and session lookup failures | No complete sync denominator, adapter activation count or per-tab refresh outcome |
 | Sign-in and refresh | Supabase Auth requests, [session lookup errors](../apps/web/src/hooks/useAuth.tsx), expired JWT save retries and their outcomes, expiry flags on social recovery | [Password retries](../apps/web/src/lib/password.ts) can produce multiple requests per sign-in. No common ID links sign-in to the eventual access decision or abandonment. |
 | Board multiplayer | [JOIN_ROOM acknowledgement](../apps/game-server/src/index.ts) duration and result, [client failures](../apps/web/src/game/GameSessionContainer.tsx), socket lifecycle and [first board commit](../apps/web/src/utils/flowDiagnostics.ts) paired with admission | A React commit cannot prove visibility or input. Joining again can reflect reconnection. |
 | Board voice | Token outcome, [browser connection errors](../apps/web/src/hooks/useGameVoiceChat.ts) and LiveKit events | An issued token does not establish that a participant heard audio. |
@@ -74,7 +74,23 @@ uploads, so it cannot count corrected devices. Supabase Auth requests can
 show refresh responses but cannot establish which tab used a corrected
 expiry or whether the next protected operation succeeded.
 
-#### Did clock synchronization delay an auth lookup?
+#### Did a child recover from an expired token at startup?
+
+Auth storage reads synchronously using the best available sample or device time.
+The report retains wait counts for older bundles only. A pending health request
+can overlap auth without delaying it. SDK token refresh can still hold the lock.
+
+- `AUTH_CLOCK_GUARD` counts activations of the in-memory expiry estimate for
+  one token after two successful refresh events for the same user within ten
+  seconds with an apparently fast clock and no sample. Tabs can observe the
+  same refresh. Compare refresh volume in Supabase logs.
+- `AUTH_STARTUP_READ` covers profile, admin and access reads rejected with
+  PGRST303 JWT expired. Only these reads can wait for an existing sample outside
+  auth. Outcomes are `noClock` (no sample), `noSession` (missing, changed or
+  failed session), `failed` (exception or repeat failure), and `recovered`
+  (one successful retry). Check `operation` and verify access and game readiness
+  separately. A successful query can still return a closed recess.
+- These events are technical diagnostics. They never create kid activity.
 
 Filter delivered browser rows by `context.event`. Include both clock and auth
 areas, including anonymous records. The local report summarizes these events
@@ -83,20 +99,14 @@ in its `clock` JSON section and the readable output.
 1. Find `AUTH_LOOKUP_FAILED` with `reason=lockStolen`. Check `lookupMs`,
    `hasSession`, browser visibility and online status. The event covers the
    initial AuthProvider lookup. Other SDK operations can acquire the same lock.
-2. Check `authWaitActive`, `authWaitMs` and `authWaitAgeMs`. The last wait
-   belongs to the document and can cover several concurrent readers. Its age
-   is measured from completion, or zero while active. Compare it with lookup
-   duration. An overlap supports investigation but cannot establish causality.
-   This is not a measurement of Web Lock ownership or time in another tab.
-3. Match `authWaitAttempt` to `CLOCK_HEALTH_RESULT.clockAttempt` in context.
-   `clockAttempt` on the failure itself refers to the latest request, which
-   can be different. Inspect `trigger`, `elapsedMs`, `httpStatus`, `clockSource`
+2. Match `clockAttempt` to `CLOCK_HEALTH_RESULT.clockAttempt` when present.
+   Inspect `trigger`, `elapsedMs`, `httpStatus`, `clockSource`
    and `sampleAgeMs`. Outcomes include ok, superseded by a newer direct sample,
    timeout, aborted, HTTP failure, network failure, invalid JSON and unusable
    timestamp. A peer can release a reader before HTTP completes. Network errors
    may include CORS failures. Use `requestId` for Railway HTTP logs only when
    the browser received a response exposing that header.
-4. Match `lookupId` to `AUTH_SESSION_OBSERVED_AFTER_FAILURE`. Inspect `authEvent`
+3. Match `lookupId` to `AUTH_SESSION_OBSERVED_AFTER_FAILURE`. Inspect `authEvent`
    and elapsed time. This could be a later manual login. Verify a separate game
    readiness event or successful protected request before claiming recovery.
    Missing events can reflect navigation or dropped telemetry.

@@ -1,3 +1,4 @@
+import { startupRead } from "@/lib/startupRead";
 import {
   createContext,
   useCallback,
@@ -97,8 +98,8 @@ export function PlaygroundUserProvider({ children }: { children: ReactNode }) {
 
     void (async () => {
       const [profileResult, adminResult] = await Promise.allSettled([
-        supabase.from("kid_profiles").select(PROFILE_SELECT).eq("id", user.id).maybeSingle(),
-        supabase.from("admin_profiles").select("id").eq("id", user.id).maybeSingle(),
+        startupRead(user.id, "profile", () => supabase.from("kid_profiles").select(PROFILE_SELECT).eq("id", user.id).maybeSingle()),
+        startupRead(user.id, "admin", () => supabase.from("admin_profiles").select("id").eq("id", user.id).maybeSingle()),
       ]);
 
       if (cancelled || activeUserIdRef.current !== user.id) return;

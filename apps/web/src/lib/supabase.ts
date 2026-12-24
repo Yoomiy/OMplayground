@@ -10,6 +10,7 @@ if (!url || !publishableKey) {
   );
 }
 
+export const authStorage = browserAuthStorage();
 export const supabase = createClient(url ?? "", publishableKey ?? "", {
-  auth: { storage: browserAuthStorage() },
+  auth: { storage: authStorage },
 });

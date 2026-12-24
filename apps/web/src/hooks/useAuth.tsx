@@ -9,7 +9,7 @@ import {
   type ReactNode
 } from "react";
 import type { Session, User } from "@supabase/supabase-js";
-import { supabase } from "@/lib/supabase";
+import { authStorage, supabase } from "@/lib/supabase";
 import { createCorrelationId } from "@/utils/correlation";
 import { serverClock } from "@/lib/serverClock";
 import { reportTelemetry } from "@/utils/telemetry";
@@ -67,6 +67,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       });
     const { data: sub } = supabase.auth.onAuthStateChange((_event, next) => {
       if (cancelled) return;
+      if (authStorage.observeAuth(_event, next)) {
+        queueMicrotask(() => reportTelemetry({
+          level: "warn", message: "Rapid refresh clock protection activated",
+          context: { appArea: "auth", event: "AUTH_CLOCK_GUARD" },
+        }));
+      }
       authChanged = true;
       hasSession = !!next;
       if (next && failedAt !== undefined) {

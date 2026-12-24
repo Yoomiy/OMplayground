@@ -13,11 +13,8 @@ type Trace = (context: Record<string, unknown>) => void;
 export function createServerClock() {
   let trace: Trace | undefined;
   let source = "device";
-  let attempt = "";
   let lastHealth: { clockAttempt: string; trigger: Trigger; outcome: Outcome | "pending"; elapsedMs?: number } | undefined;
-  let lastWait: { start: number; end?: number; attempt: string } | undefined;
 
-  // A wait belongs to this document. Multiple SDK calls can overlap it.
   function diagnostics() {
     const at = performance.now();
     return {
@@ -27,10 +24,6 @@ export function createServerClock() {
       healthOutcome: lastHealth?.outcome,
       healthElapsedMs: lastHealth?.elapsedMs,
       healthTrigger: lastHealth?.trigger,
-      authWaitAttempt: lastWait?.attempt,
-      authWaitMs: lastWait ? Math.round((lastWait.end ?? at) - lastWait.start) : 0,
-      authWaitActive: !!lastWait && lastWait.end === undefined,
-      authWaitAgeMs: lastWait && Math.round(at - (lastWait.end ?? at)),
       online: typeof navigator === "undefined" ? undefined : navigator.onLine,
       visibility: typeof document === "undefined" ? undefined : document.visibilityState,
     };
@@ -120,7 +113,7 @@ export function createServerClock() {
     lastAttempt = start;
     const url = endpoint;
     const previous = anchor;
-    const clockAttempt = attempt = globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2);
+    const clockAttempt = globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2);
     lastHealth = { clockAttempt, trigger, outcome: "pending" };
     sampleReady = new Promise<void>(resolve => { signalSample = resolve; });
     const ask = channel && (!anchor || jump || start - anchor.end > RESUME_AGE_MS);
@@ -190,22 +183,12 @@ export function createServerClock() {
     return Math.floor(anchor.time + (performance.now() - anchor.end));
   }
 
-  // Expiry comparisons can wait for the initial sample or a wake-up check.
-  // Never initiate a request for each session read, even when offline.
-  async function sessionNow() {
-    if (!anchor || jumped() || performance.now() - anchor.end > RESUME_AGE_MS) {
-      if (!pending && !jumpChecked && jumped()) void sync("jump");
-      if (pending && sampleReady) {
-        // Track the first waiter through a shared wait, including lock loss
-        // before the promise settles. Never call Auth or log from this path.
-        if (!lastWait || lastWait.attempt !== attempt || lastWait.end !== undefined)
-          lastWait = { start: performance.now(), attempt };
-        const wait = lastWait;
-        try { await Promise.race([pending, sampleReady]); }
-        finally { wait.end ??= performance.now(); }
-      }
-    }
-    return now() ?? Date.now();
+  // Only a rejected application read can wait for an existing sync.
+  // Auth storage always uses now() synchronously.
+  async function afterExpiredRead() {
+    const stale = !anchor || jumped() || performance.now() - anchor.end > RESUME_AGE_MS;
+    if (stale && pending && sampleReady) await Promise.race([pending, sampleReady]);
+    return now();
   }
 
   function install(url: string, reporter: Reporter, onTrace?: Trace) {
@@ -244,7 +227,7 @@ export function createServerClock() {
     };
   }
 
-  return { install, now, observe, sync, sessionNow, subscribe, diagnostics };
+  return { install, now, observe, sync, afterExpiredRead, subscribe, diagnostics };
 }
 
 export const serverClock = createServerClock();

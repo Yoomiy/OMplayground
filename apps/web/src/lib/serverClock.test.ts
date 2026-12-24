@@ -113,12 +113,12 @@ it("retries on immediate reconnect after an offline startup", async () => {
   expect(fetch).toHaveBeenCalledTimes(2);
 });
 
-it("holds a saved session for the shared startup sample and falls back if unavailable", async () => {
+it("holds an expired read for the shared startup sample and falls back if unavailable", async () => {
   const { clock, fetch, install } = setup();
-  expect(await clock.sessionNow()).toBe(Date.now());
+  expect(await clock.afterExpiredRead()).toBeUndefined();
   fetch.mockResolvedValueOnce(sample(epoch));
   install();
-  expect(await Promise.all([clock.sessionNow(), clock.sessionNow()])).toEqual([epoch, epoch]);
+  expect(await Promise.all([clock.afterExpiredRead(), clock.afterExpiredRead()])).toEqual([epoch, epoch]);
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
@@ -153,12 +153,12 @@ function peerSetup() {
   return { ...fixture, receive, channel: () => TestChannel.current };
 }
 
-it("releases a waiting session on a peer response and always prefers the direct sample", async () => {
+it("releases an expired read on a peer response and always prefers the direct sample", async () => {
   const { clock, install, fetch, report, receive, channel } = peerSetup();
   let finish!: (value: Response) => void;
   fetch.mockReturnValue(new Promise<Response>(resolve => { finish = resolve; }));
   const stop = install();
-  const waiting = clock.sessionNow();
+  const waiting = clock.afterExpiredRead();
   receive(12000, epoch - 12000);
   expect(await waiting).toBe(epoch);
   channel().onmessage?.({ data: { kind: "request" } });
@@ -180,7 +180,7 @@ it("accepts a peer after fast failure and hands off to a concurrent database sam
   const { clock, install, fetch, report, receive } = peerSetup();
   fetch.mockRejectedValue(new Error("offline"));
   const stop = install();
-  const waiting = clock.sessionNow();
+  const waiting = clock.afterExpiredRead();
   await vi.advanceTimersByTimeAsync(50);
   receive(0, epoch + 50);
   expect(await waiting).toBe(epoch + 50);
@@ -196,7 +196,7 @@ it("ignores expired, future, non-finite and wall-discontinuous peer samples", as
   const { clock, install, fetch, report, receive } = peerSetup();
   fetch.mockRejectedValue(new Error("offline"));
   const stop = install();
-  const waiting = clock.sessionNow();
+  const waiting = clock.afterExpiredRead();
   receive(300001);
   receive(-1000);
   receive(0, NaN);
@@ -204,7 +204,7 @@ it("ignores expired, future, non-finite and wall-discontinuous peer samples", as
   receive(0, epoch + 30 * 86400000);
   expect(clock.now()).toBeUndefined();
   await vi.advanceTimersByTimeAsync(150);
-  expect(await waiting).toBe(Date.now());
+  expect(await waiting).toBeUndefined();
   expect(report).toHaveBeenCalledWith("unavailable");
   stop();
 });
@@ -214,7 +214,7 @@ it("continues independent sync when the browser disallows messaging", async () =
   Object.assign(window, { BroadcastChannel: class { constructor() { throw new Error("denied"); } } });
   fetch.mockResolvedValue(sample(epoch));
   const stop = install();
-  expect(await clock.sessionNow()).toBe(epoch);
+  expect(await clock.afterExpiredRead()).toBe(epoch);
   stop();
 });
 
@@ -239,27 +239,25 @@ it.each([
   stop();
 });
 
-it("distinguishes an active clock wait from an earlier wait when auth fails", async () => {
+it("traces pending and completed health requests", async () => {
   const { clock, fetch, report } = setup();
   const trace = vi.fn();
   let finish!: (value: Response) => void;
   fetch.mockReturnValue(new Promise<Response>(resolve => { finish = resolve; }));
   const stop = clock.install("/health", report, trace);
   vi.advanceTimersByTime(10);
-  const waiting = clock.sessionNow();
   vi.advanceTimersByTime(175);
   expect(clock.diagnostics()).toMatchObject({
-    authWaitMs: 175, authWaitActive: true, healthOutcome: "pending",
+    healthOutcome: "pending",
   });
   finish(Response.json({serverNowMs: epoch}, {headers: {"x-railway-request-id": "test-42"}}));
-  await waiting;
   await clock.sync();
   expect(trace).toHaveBeenCalledWith(expect.objectContaining({
-    requestId: "test-42", outcome: "ok", elapsedMs: 185, authWaitMs: 175, clockSource: "health",
+    requestId: "test-42", outcome: "ok", elapsedMs: 185, clockSource: "health",
   }));
   vi.advanceTimersByTime(500);
   expect(clock.diagnostics()).toMatchObject({
-    authWaitMs: 175, authWaitActive: false, authWaitAgeMs: 500, healthOutcome: "ok",
+    healthOutcome: "ok",
   });
   stop();
 });
@@ -270,7 +268,7 @@ it("keeps an early peer wait separate from the slow health result", async () => 
   let finish!: (response: Response) => void;
   fetch.mockReturnValue(new Promise<Response>(resolve => { finish = resolve; }));
   const stop = clock.install("/health", report, trace);
-  const waiting = clock.sessionNow();
+  const waiting = clock.afterExpiredRead();
   vi.advanceTimersByTime(15);
   receive();
   await waiting;
@@ -279,7 +277,7 @@ it("keeps an early peer wait separate from the slow health result", async () => 
   finish(sample(epoch));
   await clock.sync();
   expect(trace).toHaveBeenCalledWith(expect.objectContaining({
-    elapsedMs: 715, authWaitMs: 15, authWaitActive: false, clockSource: "health",
+    elapsedMs: 715, clockSource: "health",
   }));
   stop();
 });

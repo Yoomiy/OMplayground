@@ -140,18 +140,66 @@ it("restores true expiry on writeback and skips unrelated storage", async () => 
   expect(await adapter.getItem("s")).toBeNull();
 });
 
-it("does not resurrect a session removed by another tab during startup sync", async () => {
+it("reads current storage synchronously even before the first clock sample", () => {
+  const store = memoryStore();
+  const raw = JSON.stringify({ access_token: jwt(1800000000), refresh_token: "a", expires_at: 1800000000 });
+  store.setItem("s", raw);
+  const adapter = authClockStorage(store, createServerClock());
+  expect(adapter.getItem("s")).toBe(raw);
+  store.removeItem("s");
+  expect(adapter.getItem("s")).toBeNull();
+});
+
+it("bounds successful fast-clock refreshes without suppressing real expiry", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "performance"] });
+  const now = 1800000000;
+  vi.setSystemTime((now + 7200) * 1000);
+  const clock = createServerClock();
+  const storage = authClockStorage(memoryStore(), clock);
+  let count = 0;
+  const session = () => ({
+    access_token: jwt(now + 3600 + count), refresh_token: "rotation-" + count,
+    expires_at: now + 3600 + count, expires_in: 3600, user: { id: "kid" }, token_type: "bearer",
+  });
+  storage.setItem("s", JSON.stringify(session()));
+  const client = createClient("https://fixture.invalid", "fixture", {
+    auth: { storageKey: "s", storage, autoRefreshToken: false, detectSessionInUrl: false },
+    global: { fetch: async () => { count++; return Response.json(session()); } },
+  });
+  client.auth.onAuthStateChange((event, next) => { storage.observeAuth(event, next); });
+  for (let i = 0; i < 12; i++) expect((await client.auth.getSession()).data.session).toBeTruthy();
+  expect(count).toBe(2);
+  vi.advanceTimersByTime(3600000);
+  await client.auth.getSession();
+  expect(count).toBe(3);
+});
+
+it("limits protection to rapid same-user refreshes, the exact token and the current login", () => {
+  vi.useFakeTimers();
+  const now = 1800000000;
+  vi.setSystemTime((now + 7200) * 1000);
   const clock = createServerClock();
   const store = memoryStore();
-  store.setItem("s", JSON.stringify({ access_token: jwt(1800000000), refresh_token: "a", expires_at: 1800000000 }));
   const adapter = authClockStorage(store, clock);
-  let finish!: (time: number) => void;
-  const pending = new Promise<number>(resolve => { finish = resolve; });
-  const readTime = vi.spyOn(clock, "sessionNow").mockReturnValue(pending);
-  const result = adapter.getItem("s");
-  await Promise.resolve();
-  expect(readTime).toHaveBeenCalledOnce();
-  store.removeItem("s");
-  finish(Date.now());
-  expect(await result).toBeNull();
+  const session = {
+    access_token: jwt(now + 3600), refresh_token: "test", expires_at: now + 3600,
+    expires_in: 3600, user: { id: "kid" }, token_type: "bearer",
+  } as import("@supabase/supabase-js").Session;
+  const refresh = () => adapter.observeAuth("TOKEN_REFRESHED", session);
+  expect(refresh()).toBe(false);
+  vi.advanceTimersByTime(10001);
+  expect(refresh()).toBe(false);
+  adapter.observeAuth("SIGNED_OUT", null);
+  expect(refresh()).toBe(false);
+  expect(refresh()).toBe(true);
+  const raw = JSON.stringify(session);
+  store.setItem("s", raw);
+  expect(adapter.getItem("s")).not.toBe(raw);
+  const other = JSON.stringify({ ...session, access_token: jwt(now + 3599), expires_at: now + 3599 });
+  store.setItem("s", other);
+  expect(adapter.getItem("s")).toBe(other);
+  store.setItem("s", raw);
+  clock.observe(Date.now(), performance.now());
+  expect(adapter.getItem("s")).toBe(raw);
+  expect(refresh()).toBe(false);
 });

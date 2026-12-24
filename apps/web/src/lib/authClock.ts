@@ -1,3 +1,4 @@
+import type { AuthChangeEvent, Session } from "@supabase/supabase-js";
 import { serverClock } from "./serverClock";
 
 type Store = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -18,18 +19,43 @@ function withExpiry(value: string, offset: number): string {
 }
 
 export function authClockStorage(store: Store, clock = serverClock) {
+  let previous: { user: string; at: number } | undefined;
+  let guard: { token: string; at: number; issued: number } | undefined;
+
   return {
-    async getItem(key: string) {
-      // Allow the entry point to start clock sync before restoring a saved login.
-      await Promise.resolve();
-      if (store.getItem(key) === null) return null;
-      const serverTime = await clock.sessionNow();
-      // A different tab may have signed out or rotated the token while waiting.
+    // Called from the existing SDK listener. Never call auth from this callback.
+    observeAuth(event: AuthChangeEvent, session: Session | null) {
+      if (event === "SIGNED_OUT" || event === "SIGNED_IN") {
+        previous = guard = undefined;
+      }
+      if (event !== "TOKEN_REFRESHED" || !session) return false;
+      const at = performance.now();
+      const rapid = previous?.user === session.user.id && at - previous.at <= 10_000;
+      previous = { user: session.user.id, at };
+      guard = undefined;
+      const exp = session.expires_at;
+      if (!rapid || !exp || clock.now() !== undefined ||
+          !Number.isSafeInteger(session.expires_in) || session.expires_in <= 0) return false;
+      // Estimate issuance only for this token. Never persist or share the estimate.
+      const issued = (exp - session.expires_in) * 1000;
+      if (Date.now() - issued < 30_000) return false;
+      guard = { token: session.access_token, at, issued };
+      return true;
+    },
+    getItem(key: string) {
       const value = store.getItem(key);
+      if (!value) return value;
+      let serverTime = clock.now();
+      if (serverTime !== undefined) guard = undefined;
+      else if (guard) {
+        try {
+          if (JSON.parse(value)?.access_token === guard.token)
+            serverTime = guard.issued + (performance.now() - guard.at);
+        } catch { return value; }
+      }
+      if (serverTime === undefined) return value;
       const offset = Date.now() - serverTime;
-      return value && Math.abs(offset) >= 30_000
-        ? withExpiry(value, Math.round(offset / 1000))
-        : value;
+      return Math.abs(offset) >= 30_000 ? withExpiry(value, Math.round(offset / 1000)) : value;
     },
     setItem(key: string, value: string) {
       // updateUser and similar SDK calls can write back an adjusted session.

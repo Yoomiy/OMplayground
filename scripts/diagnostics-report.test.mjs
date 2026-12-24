@@ -182,12 +182,16 @@ test("separates clock outcomes, wait overlap and auth recovery without exposing 
   const rows = [timeout, timeout, row("2", "CLOCK_HEALTH_RESULT", {
     outcome: "ok", clockAttempt: "secret-b", authWaitAttempt: "secret-a", authWaitMs: 1200,
   }), row("3", "AUTH_LOOKUP_FAILED", { reason: "lockStolen", authWaitActive: true }),
-  row("4", "AUTH_SESSION_OBSERVED_AFTER_FAILURE")];
+  row("4", "AUTH_SESSION_OBSERVED_AFTER_FAILURE"), row("5", "AUTH_CLOCK_GUARD"),
+  row("6", "AUTH_STARTUP_READ", { outcome: "recovered" }),
+  row("7", "AUTH_STARTUP_READ", { outcome: "noClock" })];
   assert.deepEqual(summary(rows).clock, {
+    guards: 1, startupReads: { recovered: 1, noClock: 1 },
     health: {timeout: 1, ok: 1}, maxHealthMs: 2001, waits: 1, maxWaitMs: 1200,
     lookupFailures: 1, stolen: 1, stolenDuringWait: 1, laterSessions: 1,
   });
   assert.match(report(rows), /stolen locks 1/);
+  assert.match(humanReport(rows), /recovered 1, noClock 1/);
   assert.match(humanReport(rows), /timeout 1/);
   assert.doesNotMatch(JSON.stringify(summary(rows)), /secret-|private-/);
 });

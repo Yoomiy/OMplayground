@@ -38,6 +38,7 @@ function classify({ message, context: c }) {
 
 export function analyze(rows) {
   const clock = {
+    guards: 0, startupReads: {},
     health: {}, maxHealthMs: 0, waits: 0, maxWaitMs: 0,
     lookupFailures: 0, stolen: 0, stolenDuringWait: 0, laterSessions: 0,
   };
@@ -88,6 +89,12 @@ export function analyze(rows) {
         clock.waits++;
         clock.maxWaitMs = Math.max(clock.maxWaitMs, c.authWaitMs);
       }
+    }
+    if (c?.event === "AUTH_CLOCK_GUARD") clock.guards++;
+    if (c?.event === "AUTH_STARTUP_READ") {
+      const outcome = ["recovered", "failed", "noClock", "noSession"].includes(c.outcome)
+        ? c.outcome : "unknown";
+      clock.startupReads[outcome] = (clock.startupReads[outcome] ?? 0) + 1;
     }
     if (c?.event === "AUTH_LOOKUP_FAILED") {
       clock.lookupFailures++;
@@ -246,10 +253,13 @@ function percentile(values, p) {
 
 function clockLines(clock) {
   const health = Object.entries(clock.health).map(([name, n]) => name + " " + n);
-  if (!health.length && !clock.lookupFailures && !clock.laterSessions) return [];
+  const reads = Object.entries(clock.startupReads).map(([name, n]) => name + " " + n);
+  if (!clock.guards && !reads.length && !health.length && !clock.lookupFailures && !clock.laterSessions) return [];
   return [
     "Health requests · " + (health.join(", ") || "no samples") + " · max " + clock.maxHealthMs + " ms",
-    "Requests with clock waits during session reads · " + clock.waits + " · max " + clock.maxWaitMs + " ms",
+    "Rapid refresh protections · " + clock.guards,
+    "Expired startup reads · " + (reads.join(", ") || "none observed"),
+    "Legacy session reads with clock waits · " + clock.waits + " · max " + clock.maxWaitMs + " ms",
     "Session lookup failures · " + clock.lookupFailures + " · stolen locks " + clock.stolen +
       " · during a clock wait " + clock.stolenDuringWait,
     "Sessions observed after lookup failure · " + clock.laterSessions,

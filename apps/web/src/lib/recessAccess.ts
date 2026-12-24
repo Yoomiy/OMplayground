@@ -1,3 +1,4 @@
+import { startupRead } from "./startupRead";
 import { serverClock, sharedNow } from "./serverClock";
 import { backendUnavailable } from "./featureRecovery";
 import { supabase } from "@/lib/supabase";
@@ -267,8 +268,11 @@ export async function getPlaygroundAccessSnapshot(
   legacy = false,
 ): Promise<{ result: PlaygroundAccessResult; legacy: boolean }> {
   if (legacy) return { result: await getPlaygroundAccessForUser(userId), legacy: true };
-  const started = performance.now();
-  const { data, error } = await supabase.rpc("playground_access_snapshot").abortSignal(AbortSignal.timeout(8000));
+  let started = 0;
+  const { data, error } = await startupRead(userId, "access", () => {
+    started = performance.now();
+    return supabase.rpc("playground_access_snapshot").abortSignal(AbortSignal.timeout(8000));
+  });
   if (error && backendUnavailable(error))
     return { result: await getPlaygroundAccessForUser(userId), legacy: true };
   if (error || !data) throw error ?? new Error("Missing playground access snapshot");
