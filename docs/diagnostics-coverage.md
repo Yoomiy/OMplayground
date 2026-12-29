@@ -45,6 +45,12 @@ For `session_refresh`, waiting or receiving replacement credentials is intermedi
 Use the following rules for the first post-rollout comparison. Choose comparable busy periods, record the active deployments and include follow-up time for retries that cross the window boundary.
 
 1. **Embedded games.** Start with distinct startup attempt IDs. Collapse a linked automatic backup into its original launch. Keep manual retries separate. Count live, failed, explicitly exited and unresolved launches separately. Measure time to first state from the original start, including fallback time. Report backup successes over observed backup starts. Flag orphan results when the start is missing.
+   For Wobble, an admission rejection before first state is a startup failure.
+   Older bundles only logged some denials as operation failures. The analyzer
+   uses join-stage NOT_IN_ROSTER and SESSION_COMPLETED as fallback failures
+   when the attempt has no explicit result. Check CANNOT_START separately
+   against countdown, next round and race events for the same session. A
+   rejection after readiness does not establish that a race failed to start.
 2. **Solo games.** Count distinct `SOLO_STARTUP_STARTED` attempts by game and mode. Match outcomes by attempt ID. A delay can precede success. Exclude resume-choice time from download latency.
    For boards, match `BOARD_STARTUP_STARTED` to rendered, load failure or exit. Compare `admittedMs` and `renderedMs` from the same start. Either milestone can arrive first.
 3. **Other flows.** Count distinct affected accounts when identified and report anonymous events separately. Compare operation errors with matching server outcomes where possible. Keep social refresh errors separate from user actions, token issuance separate from admission, and persistence separate from render or playback.
@@ -77,7 +83,10 @@ expiry or whether the next protected operation succeeded.
 #### Did a child recover from an expired token at startup?
 
 Auth storage reads synchronously using the best available sample or device time.
-The report retains wait counts for older bundles only. A pending health request
+On a health result, `clockDiscontinuous=true` means the previous clock diverged
+from wall elapsed time and remains unsuitable for auth. Check subsequent
+health results and Supabase calls for recovery. Event counts can include
+multiple checks per device. The report retains wait counts for older bundles only. A pending health request
 can overlap auth without delaying it. SDK token refresh can still hold the lock.
 
 - `AUTH_CLOCK_GUARD` counts activations of the in-memory expiry estimate for

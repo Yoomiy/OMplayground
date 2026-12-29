@@ -67,7 +67,12 @@ is for client scheduling only. Keep authorization decisions on the server.
 serverClock.now() returns undefined until the first valid sample. Recess uses
 device time only when neither source has provided a sample. After a failed
 resync, the clock keeps its last anchor, which can be stale after suspension.
-Do not assume freshness for token refresh solely because now() has a value.
+For authentication, authNow() rejects the anchor whenever wall and monotonic
+elapsed time diverge by more than five seconds. Auth falls back to device time
+until a new sample arrives. The rapid refresh estimate has the same safeguard.
+A further discontinuity can trigger another check after a failed wake request.
+The UI keeps its previous deadline estimate. A manual wall adjustment and a
+suspended monotonic clock cannot reliably be distinguished offline.
 The SDK initializes independently. Storage reads are synchronous even during
 bootstrap or wake. A normal SDK refresh can still hold the browser lock.
 The five-second lock timeout measures a contender's wait to acquire it.

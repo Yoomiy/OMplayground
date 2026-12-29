@@ -19,6 +19,7 @@ export function createServerClock() {
     const at = performance.now();
     return {
       clockSource: source,
+      clockDiscontinuous: jumped(),
       sampleAgeMs: anchor && Math.max(0, Math.round(at - anchor.end)),
       clockAttempt: lastHealth?.clockAttempt,
       healthOutcome: lastHealth?.outcome,
@@ -42,7 +43,7 @@ export function createServerClock() {
   let lastAttempt = -Infinity;
   let unavailable = false;
   let skewed = false;
-  let jumpChecked = false;
+  let checkedDrift = 0;
 
   let channel: BroadcastChannel | undefined;
   let signalSample: (() => void) | undefined;
@@ -91,7 +92,7 @@ export function createServerClock() {
     if (!peer) share();
     if (peer && !wasPeer) report?.("peer");
     if (!peer && wasPeer) report?.("direct");
-    jumpChecked = false;
+    checkedDrift = 0;
     const offset = wall - time;
     const significant = Math.abs(offset) >= 60_000;
     if (significant && !skewed) report?.("skew", Math.round(offset / 60_000));
@@ -108,8 +109,9 @@ export function createServerClock() {
     // A suspended monotonic clock may still be inside the request cooldown.
     // Allow one check per discontinuity, including an immediate wake-up.
     const jump = jumped();
-    if (start - lastAttempt < 10_000 && !(jump && !jumpChecked)) return;
-    if (jump) jumpChecked = true;
+    const newJump = jump && Math.abs(drift() - checkedDrift) > JUMP_MS;
+    if (start - lastAttempt < 10_000 && !newJump) return;
+    if (jump) checkedDrift = drift();
     lastAttempt = start;
     const url = endpoint;
     const previous = anchor;
@@ -172,23 +174,34 @@ export function createServerClock() {
     return pending;
   }
 
+  function drift() {
+    return anchor ? Date.now() - anchor.wall - (performance.now() - anchor.end) : 0;
+  }
+
   function jumped() {
-    return anchor && Math.abs(Date.now() - anchor.wall - (performance.now() - anchor.end)) > JUMP_MS;
+    return Math.abs(drift()) > JUMP_MS;
   }
 
   function now() {
     if (!anchor) return undefined;
     // A failed sample must not turn a ticking UI into a network poll.
-    if (!jumpChecked && jumped()) void sync("jump");
+    if (jumped() && Math.abs(drift() - checkedDrift) > JUMP_MS) void sync("jump");
     return Math.floor(anchor.time + (performance.now() - anchor.end));
   }
 
+  // A suspended monotonic clock can make an expired JWT look valid for days.
+  // Keep UI deadlines stable, but discard this estimate for auth until resampled.
+  function authNow() {
+    const estimate = now();
+    return jumped() ? undefined : estimate;
+  }
+
   // Only a rejected application read can wait for an existing sync.
-  // Auth storage always uses now() synchronously.
+  // Auth storage always uses authNow() synchronously.
   async function afterExpiredRead() {
     const stale = !anchor || jumped() || performance.now() - anchor.end > RESUME_AGE_MS;
     if (stale && pending && sampleReady) await Promise.race([pending, sampleReady]);
-    return now();
+    return authNow();
   }
 
   function install(url: string, reporter: Reporter, onTrace?: Trace) {
@@ -227,7 +240,7 @@ export function createServerClock() {
     };
   }
 
-  return { install, now, observe, sync, afterExpiredRead, subscribe, diagnostics };
+  return { install, now, authNow, observe, sync, afterExpiredRead, subscribe, diagnostics };
 }
 
 export const serverClock = createServerClock();

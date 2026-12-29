@@ -20,6 +20,10 @@ const group = (map, key, init) => {
 
 function classify({ message, context: c }) {
   if (!c?.attemptId) return;
+  // Older Wobble bundles ended denied joins with only an operation event.
+  if (c.appArea === "embedded-game" && c.game === "wobble" && c.stage === "join" &&
+      message === "Embedded game operation failed" &&
+      ["NOT_IN_ROSTER", "SESSION_COMPLETED"].includes(c.code)) return ["embedded", "denied"];
   if (c.appArea === "embedded-game" && embedded.has(message))
     return ["embedded", embedded.get(message)];
   const startup =
@@ -38,7 +42,7 @@ function classify({ message, context: c }) {
 
 export function analyze(rows) {
   const clock = {
-    guards: 0, startupReads: {},
+    discontinuities: 0, guards: 0, startupReads: {},
     health: {}, maxHealthMs: 0, waits: 0, maxWaitMs: 0,
     lookupFailures: 0, stolen: 0, stolenDuringWait: 0, laterSessions: 0,
   };
@@ -83,6 +87,7 @@ export function analyze(rows) {
     if (c?.event === "CLOCK_HEALTH_RESULT") {
       const outcome = ["ok", "superseded", "timeout", "network", "http", "invalidJson",
         "invalidSample", "aborted"].includes(c.outcome) ? c.outcome : "unknown";
+      if (c.clockDiscontinuous === true) clock.discontinuities++;
       clock.health[outcome] = (clock.health[outcome] ?? 0) + 1;
       if (ms(c.elapsedMs)) clock.maxHealthMs = Math.max(clock.maxHealthMs, c.elapsedMs);
       if (c.clockAttempt && c.clockAttempt === c.authWaitAttempt && ms(c.authWaitMs)) {
@@ -133,6 +138,7 @@ export function analyze(rows) {
       service,
     }));
     if (status === "started") attempt.start = row;
+    else if (status === "denied") attempt.denial = row;
     else if (status === "delayed") attempt.delayed = true;
     else if (!["waiting", "replacement"].includes(status)) {
       attempt.end = row;
@@ -147,6 +153,10 @@ export function analyze(rows) {
     if (!a.start) {
       if (a.end) orphans++;
       continue;
+    }
+    if (!a.end && a.denial) {
+      a.end = a.denial;
+      a.status = "failed";
     }
     const parent = a.start.context.fallbackOf;
     if (a.flow !== "embedded" || !parent) continue;
@@ -257,6 +267,7 @@ function clockLines(clock) {
   if (!clock.guards && !reads.length && !health.length && !clock.lookupFailures && !clock.laterSessions) return [];
   return [
     "Health requests · " + (health.join(", ") || "no samples") + " · max " + clock.maxHealthMs + " ms",
+    "Health checks ending with clock discontinuity · " + clock.discontinuities,
     "Rapid refresh protections · " + clock.guards,
     "Expired startup reads · " + (reads.join(", ") || "none observed"),
     "Legacy session reads with clock waits · " + clock.waits + " · max " + clock.maxWaitMs + " ms",

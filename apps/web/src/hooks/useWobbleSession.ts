@@ -22,6 +22,7 @@ import {
 
 const terminalCodes = new Set([
   "SESSION_COMPLETED",
+  "SESSION_CLOSED",
   "REMOVED_FROM_ROOM",
   "RECESS_DENIED",
   "PROFILE_DISABLED",
@@ -47,6 +48,7 @@ export function useWobbleSession(sessionId: string, backHref: string) {
   const [admitted, setAdmitted] = useState(false);
   const [view, setView] = useState<WobbleView | null>(null);
   const [ended, setEnded] = useState(false);
+  const [terminalError, setTerminalError] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState("טוען משחק…");
   const [retry, setRetry] = useState(0);
@@ -95,6 +97,7 @@ export function useWobbleSession(sessionId: string, backHref: string) {
     setAdmitted(false);
     setView(null);
     setEnded(false);
+    setTerminalError(false);
     setError(null);
     setStatus("טוען משחק…");
     let frameOrigin = service.url;
@@ -116,6 +119,7 @@ export function useWobbleSession(sessionId: string, backHref: string) {
           setBackup({ primaryId, id: crypto.randomUUID() });
           return;
         }
+        setTerminalError(terminalCodes.has(code));
         setError(wobbleError(code));
         setStatus("");
         abort.abort();
@@ -124,6 +128,7 @@ export function useWobbleSession(sessionId: string, backHref: string) {
     diagnostics.current = startup;
     const finish = (code: string) => {
       terminal = true;
+      setTerminalError(true);
       reconnectBegan = 0;
       clearTimeout(retryTimer);
       abort.abort();
@@ -212,6 +217,7 @@ export function useWobbleSession(sessionId: string, backHref: string) {
               ? err.message
               : "CONNECTION_FAILED";
         if (terminalCodes.has(code)) {
+          if (!viewReceived) return startup.fail(err);
           startup.report(code);
           finish(code);
           return;
@@ -284,11 +290,11 @@ export function useWobbleSession(sessionId: string, backHref: string) {
           startup.fail(new EmbeddedGameError(message.code));
           return;
         }
-        startup.report(message.code);
-        if (!viewReceived && !terminalCodes.has(message.code)) {
+        if (!viewReceived) {
           startup.fail(new EmbeddedGameError(message.code));
           return;
         }
+        startup.report(message.code);
         if (terminalCodes.has(message.code)) {
           finish(message.code);
           return;
@@ -429,7 +435,7 @@ export function useWobbleSession(sessionId: string, backHref: string) {
     inviteLink,
     control,
     copyInvite,
-    retry: () => setRetry((value) => value + 1),
+    retry: terminalError ? undefined : () => setRetry((value) => value + 1),
     requestVoiceToken,
     sendChat,
   };

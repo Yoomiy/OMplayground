@@ -20,7 +20,7 @@ function withExpiry(value: string, offset: number): string {
 
 export function authClockStorage(store: Store, clock = serverClock) {
   let previous: { user: string; at: number } | undefined;
-  let guard: { token: string; at: number; issued: number } | undefined;
+  let guard: { token: string; at: number; issued: number; wall: number } | undefined;
 
   return {
     // Called from the existing SDK listener. Never call auth from this callback.
@@ -34,19 +34,20 @@ export function authClockStorage(store: Store, clock = serverClock) {
       previous = { user: session.user.id, at };
       guard = undefined;
       const exp = session.expires_at;
-      if (!rapid || !exp || clock.now() !== undefined ||
+      if (!rapid || !exp || clock.authNow() !== undefined ||
           !Number.isSafeInteger(session.expires_in) || session.expires_in <= 0) return false;
       // Estimate issuance only for this token. Never persist or share the estimate.
       const issued = (exp - session.expires_in) * 1000;
       if (Date.now() - issued < 30_000) return false;
-      guard = { token: session.access_token, at, issued };
+      guard = { token: session.access_token, at, issued, wall: Date.now() };
       return true;
     },
     getItem(key: string) {
       const value = store.getItem(key);
       if (!value) return value;
-      let serverTime = clock.now();
-      if (serverTime !== undefined) guard = undefined;
+      let serverTime = clock.authNow();
+      if (serverTime !== undefined || (guard &&
+          Math.abs(Date.now() - guard.wall - (performance.now() - guard.at)) > 5000)) guard = undefined;
       else if (guard) {
         try {
           if (JSON.parse(value)?.access_token === guard.token)

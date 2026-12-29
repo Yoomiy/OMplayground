@@ -203,3 +203,29 @@ it("limits protection to rapid same-user refreshes, the exact token and the curr
   expect(adapter.getItem("s")).toBe(raw);
   expect(refresh()).toBe(false);
 });
+
+it("refreshes an expired saved session after sleep even if the server clock stopped", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "performance"] });
+  const now = 1800000000;
+  vi.setSystemTime(now * 1000);
+  const clock = createServerClock();
+  clock.observe(now * 1000, performance.now());
+  const storage = authClockStorage(memoryStore(), clock);
+  const session = (exp: number) => ({
+    access_token: jwt(exp), expires_at: exp, expires_in: 3600,
+    refresh_token: "refresh-" + exp, user: { id: "kid" }, token_type: "bearer",
+  });
+  storage.setItem("s", JSON.stringify(session(now + 3600)));
+  const refreshed = session(now + 52 * 3600);
+  const refresh = vi.fn(async () => Response.json(refreshed));
+  const client = createClient("https://fixture.invalid", "fixture", {
+    auth: { storageKey: "s", storage, autoRefreshToken: false, detectSessionInUrl: false },
+    global: { fetch: refresh },
+  });
+  await client.auth.getSession();
+  expect(refresh).not.toHaveBeenCalled();
+  vi.setSystemTime((now + 51 * 3600) * 1000);
+  expect((await client.auth.getSession()).data.session?.access_token).toBe(refreshed.access_token);
+  await client.auth.getSession();
+  expect(refresh).toHaveBeenCalledOnce();
+});

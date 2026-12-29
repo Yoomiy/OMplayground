@@ -281,3 +281,25 @@ it("keeps an early peer wait separate from the slow health result", async () => 
   }));
   stop();
 });
+
+it("discards suspended auth time and checks each distinct wake once without polling", async () => {
+  const { clock, fetch, install } = setup();
+  fetch.mockResolvedValueOnce(sample(epoch)).mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce(sample(epoch + 51 * 3600000));
+  const stop = install();
+  await clock.sync();
+  expect(clock.authNow()).toBe(epoch);
+  vi.setSystemTime(Date.now() + 48 * 3600000);
+  expect(clock.authNow()).toBeUndefined();
+  expect(await clock.afterExpiredRead()).toBeUndefined();
+  await clock.sync();
+  expect(clock.authNow()).toBeUndefined();
+  expect(clock.diagnostics().clockDiscontinuous).toBe(true);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  vi.setSystemTime(Date.now() + 3 * 3600000);
+  expect(clock.authNow()).toBeUndefined();
+  await clock.sync();
+  expect(clock.authNow()).toBe(epoch + 51 * 3600000);
+  expect(fetch).toHaveBeenCalledTimes(3);
+  stop();
+});

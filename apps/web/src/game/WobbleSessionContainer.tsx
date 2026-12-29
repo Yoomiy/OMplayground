@@ -21,6 +21,23 @@ const danger = 'border border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-10
 const badge = 'rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600 dark:bg-white/10 dark:text-white/70';
 const time = (ms: number | null) => ms === null ? 'ללא סיום' : `${(ms / 1000).toFixed(2)} שנ׳`;
 
+// Keep duplicate clicks out until the authoritative phase changes (unmount).
+// A lost response must not permanently disable the action.
+function RaceButton({ disabled, send, children }: {
+  disabled: boolean; send: () => void; children: React.ReactNode;
+}) {
+  const [pending, setPending] = useState(false);
+  useEffect(() => {
+    if (!pending) return;
+    const timeout = window.setTimeout(() => setPending(false), 5000);
+    return () => window.clearTimeout(timeout);
+  }, [pending]);
+  return <Button className={primary} disabled={disabled || pending} onClick={() => {
+    setPending(true);
+    send();
+  }}>{children}</Button>;
+}
+
 export function WobbleSessionContainer({ sessionId, backHref = '/home', backLabel = 'יציאה' }: {
   sessionId: string; backHref?: string; backLabel?: string;
 }) {
@@ -110,7 +127,9 @@ export function WobbleSessionContainer({ sessionId, backHref = '/home', backLabe
         {view?.pending && !overlay && <p role="status" className="absolute inset-x-3 top-3 rounded-xl bg-white/95 p-3 text-center text-sm font-bold text-slate-900 shadow dark:bg-slate-900/95 dark:text-white">הצטרפת לחדר. אפשר לצפות כעת ולהתחרות {view.mode === 'cup' ? 'בגביע הבא' : 'במרוץ הבא'}.</p>}
         {overlay && <section className="absolute inset-0 overflow-y-auto bg-slate-50 p-4 dark:bg-slate-950 sm:p-6" aria-label="מצב המפגש">
           <div className="mx-auto max-w-2xl space-y-5">
-            {game.error && <div role="alert" className="space-y-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200"><p>{game.error}</p><Button className={secondary} onClick={game.retry}>ניסיון נוסף</Button></div>}
+            {game.error && <div role="alert" className="space-y-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200"><p>{game.error}</p>{game.retry
+              ? <Button className={secondary} onClick={game.retry}>ניסיון נוסף</Button>
+              : <Button className={secondary} asChild><Link to={backHref} replace>{backLabel}</Link></Button>}</div>}
             {!view && !game.error && !game.ended && <p role="status">טוענים את המשחק…</p>}
             {(game.ended || view?.ended) && <><h2 className="text-2xl font-black">המפגש הסתיים</h2><p>אפשר לחזור לבית ולפתוח משחק חדש.</p></>}
             {view?.paused && !view.ended && <>
@@ -136,7 +155,7 @@ export function WobbleSessionContainer({ sessionId, backHref = '/home', backLabe
                 <label className="space-y-2"><span className="block font-bold">מסלול</span><select className={kidFieldInputClass} disabled={!view.canControl} value={view.courseId} onChange={event => configure({ courseId: event.target.value })}>{courses.map(course => <option key={course.id} value={course.id}>{course.name}</option>)}</select></label>
                 <label className="flex items-center gap-2 sm:col-span-2"><input type="checkbox" disabled={!view.canControl} checked={view.remix} onChange={event => configure({ remix: event.target.checked })} />קצב מכשולים משתנה</label>
               </div> : <p>מרוץ <bdi>{view.round + 1}/3</bdi>: {currentCourse}</p>}
-              {view.canControl && <Button className={primary} disabled={!canStart} onClick={() => game.control({ action: 'start' })}><Play size={16} />התחלת מרוץ</Button>}
+              {view.canControl && <RaceButton disabled={!canStart} send={() => game.control({ action: 'start' })}><Play size={16} />התחלת מרוץ</RaceButton>}
               {!canStart && <p className="text-sm text-slate-600 dark:text-white/70">צריך לפחות שני שחקנים מחוברים שסיימו לטעון את המשחק.</p>}
               <ul className="space-y-2">{participants.map(player => <li key={player.userId} className="flex flex-wrap items-center gap-2"><span aria-hidden="true" className="size-3 shrink-0 rounded-full border border-slate-950/20" style={{ backgroundColor: RUNNER_COLORS[player.colorIndex] }} /><bdi className="font-bold">{player.name}</bdi> · {player.connected ? player.loaded ? 'מוכנים' : 'טוענים…' : 'ממתינים לחזרה'}</li>)}</ul>
             </>}
@@ -146,7 +165,7 @@ export function WobbleSessionContainer({ sessionId, backHref = '/home', backLabe
               <ol className="space-y-2">{view.results.map(row => <li key={row.id} className="flex gap-3 rounded-xl bg-white p-3 dark:bg-white/5"><span>{row.place}.</span><bdi className="min-w-0 flex-1 break-words">{row.name}</bdi><bdi>{time(row.timeMs)}</bdi></li>)}</ol>
               {view.mode === 'cup' && <><h3 className="font-black">{view.complete ? 'דירוג הגביע הסופי' : 'דירוג הגביע'}</h3><ol className="space-y-2">{view.standings.map((row, index) => <li key={row.id} className="flex gap-3"><span>{index + 1}.</span><bdi className="min-w-0 flex-1 break-words">{row.name}</bdi><span>{row.points} נק׳</span></li>)}</ol></>}
               {!view.saved && <p role="status">ממתינים לאישור שמירת התוצאות…</p>}
-              {!view.complete && view.canControl && <Button className={primary} disabled={!view.saved} onClick={() => game.control({ action: 'next' })}>המרוץ הבא</Button>}
+              {!view.complete && view.canControl && <RaceButton disabled={!view.saved} send={() => game.control({ action: 'next' })}>המרוץ הבא</RaceButton>}
               {view.complete && !view.observer && <WobbleRematchControls backHref={backHref} view={view} error={game.error} control={game.control} />}
             </>}
           </div>

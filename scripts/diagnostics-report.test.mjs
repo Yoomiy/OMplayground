@@ -177,7 +177,7 @@ test("separates clock outcomes, wait overlap and auth recovery without exposing 
     ...event("private-id", name, context), eventId,
   });
   const timeout = row("1", "CLOCK_HEALTH_RESULT", {
-    outcome: "timeout", elapsedMs: 2001, clockAttempt: "secret-a", authWaitAttempt: "secret-a", authWaitMs: 1200,
+    outcome: "timeout", clockDiscontinuous: true, elapsedMs: 2001, clockAttempt: "secret-a", authWaitAttempt: "secret-a", authWaitMs: 1200,
   });
   const rows = [timeout, timeout, row("2", "CLOCK_HEALTH_RESULT", {
     outcome: "ok", clockAttempt: "secret-b", authWaitAttempt: "secret-a", authWaitMs: 1200,
@@ -186,7 +186,7 @@ test("separates clock outcomes, wait overlap and auth recovery without exposing 
   row("6", "AUTH_STARTUP_READ", { outcome: "recovered" }),
   row("7", "AUTH_STARTUP_READ", { outcome: "noClock" })];
   assert.deepEqual(summary(rows).clock, {
-    guards: 1, startupReads: { recovered: 1, noClock: 1 },
+    discontinuities: 1, guards: 1, startupReads: { recovered: 1, noClock: 1 },
     health: {timeout: 1, ok: 1}, maxHealthMs: 2001, waits: 1, maxWaitMs: 1200,
     lookupFailures: 1, stolen: 1, stolenDuringWait: 1, laterSessions: 1,
   });
@@ -194,4 +194,22 @@ test("separates clock outcomes, wait overlap and auth recovery without exposing 
   assert.match(humanReport(rows), /recovered 1, noClock 1/);
   assert.match(humanReport(rows), /timeout 1/);
   assert.doesNotMatch(JSON.stringify(summary(rows)), /secret-|private-/);
+});
+
+test("legacy Wobble denials close missing outcomes without overwriting readiness", () => {
+  const row = (stage, code) => {
+    const r = frame("a", stage, 1);
+    Object.assign(r.context, { game: "wobble", stage: "join", code });
+    if (code) r.message = "Embedded game operation failed";
+    return r;
+  };
+  for (const code of ["NOT_IN_ROSTER", "SESSION_COMPLETED"]) {
+    const denial = row("failed", code);
+    expectDenied([denial, row("started")]);
+    assert.equal(first([row("started"), row("ready"), denial]).completed, 1);
+  }
+  function expectDenied(rows) {
+    assert.equal(first(rows).failed, 1);
+    assert.equal(first(rows).unresolved, 0);
+  }
 });
