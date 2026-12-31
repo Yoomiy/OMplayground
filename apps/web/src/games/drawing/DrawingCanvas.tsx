@@ -23,7 +23,7 @@ import {
 import { isImageDataUrl, MAX_IMAGES_PER_BOARD, prepareImageForBoard } from "./drawingImages";
 import { cn } from "@/lib/cn";
 import { reportCaughtError } from "@/utils/telemetry";
-import type { DrawingMode, DrawingViewport } from "./drawingMode";
+import { drawingReady, type DrawingMode, type DrawingViewport } from "./drawingMode";
 import {
   DrawingViewportPublisher,
   VIEWPORT_HEARTBEAT_INTERVAL_MS,
@@ -86,7 +86,12 @@ export const DrawingCanvas = forwardRef<DrawingCanvasRef, DrawingCanvasProps>(({
   const initialViewport = canonicalMode?.initialViewport ?? null;
   const [excalidrawAPI, setExcalidrawAPI] = useState<any>(null);
   const [excalidrawSceneReady, setExcalidrawSceneReady] = useState(false);
-  const [canonicalReady, setCanonicalReady] = useState(mode.kind === "local");
+  const [boundToken, setBoundToken] = useState<string | null>(null);
+  const canonicalReady = drawingReady(mode.kind, initialYjsSyncToken, boundToken);
+  const currentToken = useRef(initialYjsSyncToken);
+  React.useLayoutEffect(() => {
+    currentToken.current = initialYjsSyncToken;
+  }, [initialYjsSyncToken]);
   const excalidrawSceneReadyRef = useRef(false);
   const interactionSurfaceRef = useRef<HTMLDivElement>(null);
   const containerResizingRef = useRef(isContainerResizing);
@@ -144,7 +149,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasRef, DrawingCanvasProps>(({
     if (appliedInitialSyncTokenRef.current === initialYjsSyncToken) return;
     try {
       serverSyncReadyRef.current = false;
-      setCanonicalReady(false);
+      setBoundToken(null);
       appliedInitialSyncTokenRef.current = initialYjsSyncToken;
       // Awareness is not part of a Yjs document update. Always discard the
       // old document's remote cursors before its binding is replaced; this is
@@ -168,7 +173,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasRef, DrawingCanvasProps>(({
   useEffect(() => {
     if (modeKind !== "canonical" || initialYjsSyncToken) return;
     serverSyncReadyRef.current = false;
-    setCanonicalReady(false);
+    setBoundToken(null);
   }, [initialYjsSyncToken, modeKind]);
 
   useEffect(() => {
@@ -276,8 +281,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasRef, DrawingCanvasProps>(({
     if (canonicalMode && yjsSession.canonicalSyncToken) {
       serverSyncReadyRef.current = false;
       readyFrame = window.requestAnimationFrame(() => {
+        if (currentToken.current !== yjsSession.canonicalSyncToken) return;
         serverSyncReadyRef.current = true;
-        setCanonicalReady(true);
+        setBoundToken(yjsSession.canonicalSyncToken ?? null);
         if (yjsSession.canonicalSyncToken) {
           acknowledgeSyncRef.current?.(yjsSession.canonicalSyncToken);
         }
@@ -456,7 +462,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasRef, DrawingCanvasProps>(({
     };
   }, [canonicalReady, excalidrawAPI, initialYjsSyncToken, viewportRole]);
 
-  useEffect(() => {
+  React.useLayoutEffect(() => {
     const blockInteraction = viewportRole === "follow" || (modeKind === "canonical" && !canonicalReady);
     interactionSurfaceRef.current?.toggleAttribute("inert", blockInteraction);
     document.body.classList.toggle(FOLLOW_HOST_VIEWPORT_BODY_CLASS, viewportRole === "follow");
@@ -867,6 +873,11 @@ export const DrawingCanvas = forwardRef<DrawingCanvasRef, DrawingCanvasProps>(({
         (viewportRole === "follow" || (modeKind === "canonical" && !canonicalReady)) && "drawing-interaction-blocked"
       )}
     >
+      {!canonicalReady && (
+        <div role="status" className="absolute inset-x-0 top-3 z-50 mx-auto w-fit rounded-xl bg-slate-900 px-4 py-2 font-bold text-white">
+          הציור מושהה עד לסנכרון הלוח…
+        </div>
+      )}
       <style>{`
         /* Remove report/feedback button */
         #feedback-trigger-btn,

@@ -75,7 +75,7 @@ export function useRocketSession(sessionId: string, backHref: string) {
     let inFlight = false;
     let started = false;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
-    let reconnectBegan = 0;
+    let reconnecting = false;
     let terminal = false;
     let connected = false;
     setAdmitted(false);
@@ -134,8 +134,8 @@ export function useRocketSession(sessionId: string, backHref: string) {
         "fetch failed",
       ].includes(code);
     const scheduleReconnect = () => {
-      reconnectBegan ||= performance.now();
-      if (performance.now() - reconnectBegan >= 30_000) return false;
+      if (terminal || cancelled || startup.failed) return false;
+      reconnecting = true;
       clearTimeout(retryTimer);
       startup.joining();
       setError(null);
@@ -147,7 +147,7 @@ export function useRocketSession(sessionId: string, backHref: string) {
       if (cancelled || inFlight || terminal) return;
       inFlight = true;
       try {
-        if (reconnectBegan) {
+        if (reconnecting) {
           const config = await startup.request("/api/rocket/config", { cache: "no-store" });
           if (!config.ok) throw new EmbeddedGameError("SERVICE_UNAVAILABLE", config.status);
           if (!isRocketServiceCompatible(await config.json()))
@@ -172,7 +172,7 @@ export function useRocketSession(sessionId: string, backHref: string) {
             typeof result.code === "string" ? result.code : "CONNECTION_FAILED",
             response.status,
           );
-        if (cancelled) return;
+        if (cancelled || terminal) return;
         if (
           result.version !== 1 ||
           result.sessionId !== sessionId ||
@@ -180,12 +180,12 @@ export function useRocketSession(sessionId: string, backHref: string) {
           typeof result.reservation?.sessionId !== "string"
         )
           throw new Error("BAD_LAUNCH");
-        setStatus(reconnectBegan ? "מתחבר מחדש…" : "מצטרף לחדר…");
+        setStatus(reconnecting ? "מתחבר מחדש…" : "מצטרף לחדר…");
         post({ kind: "launch", sessionId, reservation: result.reservation });
       } catch (err) {
         if (cancelled) return;
         const code = err instanceof Error ? err.message : "CONNECTION_FAILED";
-        if (!(reconnectBegan && transient(code) && scheduleReconnect())) startup.fail(err);
+        if (!(reconnecting && transient(code) && scheduleReconnect())) startup.fail(err);
       } finally {
         inFlight = false;
       }
@@ -224,7 +224,7 @@ export function useRocketSession(sessionId: string, backHref: string) {
         }
         startup.live();
         connected = true;
-        reconnectBegan = 0;
+        reconnecting = false;
         clearTimeout(retryTimer);
         terminal = message.state.phase === "ended";
         setError(null);
@@ -245,7 +245,7 @@ export function useRocketSession(sessionId: string, backHref: string) {
       }
       if (message.kind === "exit") navigate(backHref);
       if (message.kind === "error" && typeof message.code === "string") {
-        if (!connected && reconnectBegan && transient(message.code) && scheduleReconnect()) return;
+        if (!connected && reconnecting && transient(message.code) && scheduleReconnect()) return;
         if (!connected) {
           startup.fail(new EmbeddedGameError(message.code));
           return;

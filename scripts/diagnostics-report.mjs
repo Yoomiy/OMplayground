@@ -41,7 +41,7 @@ function classify({ message, context: c }) {
 }
 
 export function analyze(rows) {
-  const updates = {}, wobbleReconnects = {}, gameVoice = {};
+  const updates = {}, wobbleReconnects = {}, rocketReconnects = {}, boardReconnects = {}, gameVoice = {};
   const clock = {
     discontinuities: 0, guards: 0, startupReads: {},
     health: {}, maxHealthMs: 0, waits: 0, maxWaitMs: 0,
@@ -93,13 +93,16 @@ export function analyze(rows) {
     if (c?.event === "HOME_UPDATE" &&
         ["current", "failed", "offered", "dismissed", "accepted"].includes(c.outcome))
       updates[c.outcome] = (updates[c.outcome] ?? 0) + 1;
-    if (c?.appArea === "embedded-game" && c.game === "wobble") {
+    if (c?.event === "BOARD_RECONNECT" && ["interrupted", "failed", "recovered"].includes(c.outcome))
+      boardReconnects[c.outcome] = (boardReconnects[c.outcome] ?? 0) + 1;
+    if (c?.appArea === "embedded-game" && ["wobble", "rocket"].includes(c.game)) {
+      const reconnects = c.game === "rocket" ? rocketReconnects : wobbleReconnects;
       const match = /^Embedded game connection (interrupted|recovered|failed)$/.exec(row.message);
       if (match) {
         const status = match[1];
-        wobbleReconnects[status] = (wobbleReconnects[status] ?? 0) + 1;
+        reconnects[status] = (reconnects[status] ?? 0) + 1;
         if (status === "recovered" && ms(c.reconnectMs) && c.reconnectMs >= 20000)
-          wobbleReconnects.after20s = (wobbleReconnects.after20s ?? 0) + 1;
+          reconnects.after20s = (reconnects.after20s ?? 0) + 1;
       }
     }
     if (c?.event === "CLOCK_HEALTH_RESULT") {
@@ -265,7 +268,7 @@ export function analyze(rows) {
       }
     }
   }
-  return { groups, services, builds, imports, slow, orphans, unlinkedBackups, clock, updates, wobbleReconnects, gameVoice };
+  return { groups, services, builds, imports, slow, orphans, unlinkedBackups, clock, updates, wobbleReconnects, rocketReconnects, boardReconnects, gameVoice };
 }
 
 function percentile(values, p) {
@@ -279,9 +282,9 @@ function percentile(values, p) {
     : sorted[Math.ceil(sorted.length * p) - 1];
 }
 
-function backgroundLines({ clock, updates, wobbleReconnects, gameVoice }) {
+function backgroundLines({ clock, updates, wobbleReconnects, rocketReconnects, boardReconnects, gameVoice }) {
   const lines = clockLines(clock);
-  for (const [title, counts] of [["Game voice", gameVoice], ["Home updates", updates], ["Wobble reconnects", wobbleReconnects]]) {
+  for (const [title, counts] of [["Game voice", gameVoice], ["Home updates", updates], ["Wobble reconnects", wobbleReconnects], ["Rocket reconnects", rocketReconnects], ["Board reconnects", boardReconnects]]) {
     const entries = Object.entries(counts);
     if (entries.length) lines.push(title + " · " + entries.map(([k, n]) => k + " " + n).join(", "));
   }
@@ -305,7 +308,7 @@ function clockLines(clock) {
 }
 
 export function report(rows) {
-  const { groups, services, builds, imports, slow, orphans, unlinkedBackups, clock, updates, wobbleReconnects, gameVoice } =
+  const { groups, services, builds, imports, slow, orphans, unlinkedBackups, clock, updates, wobbleReconnects, rocketReconnects, boardReconnects, gameVoice } =
     analyze(rows);
   const times = rows
     .map((r) => Date.parse(r.timestamp))
@@ -353,7 +356,7 @@ export function report(rows) {
     "",
     "Completion means first state, solo milestone, board commit with admission, or successful recovery. Solo timing excludes the gap between save lookup and module start. P95 requires 20 samples.",
     "",
-    ...backgroundLines({ clock, updates, wobbleReconnects, gameVoice }).map(text => "- " + text + "\n"),
+    ...backgroundLines({ clock, updates, wobbleReconnects, rocketReconnects, boardReconnects, gameVoice }).map(text => "- " + text + "\n"),
     "## Delivery",
     "",
     "| Destination | Service rows | Browser events | Duplicates removed | Missing IDs | Anonymous events | Send failures | Of which 429 | Dropped | Absolute delay over 30s | Peer samples accepted | Peer fallbacks | Direct after peer |",
@@ -391,7 +394,7 @@ export function report(rows) {
 
 // Keep raw account sets, samples and log messages out of all output formats.
 export function summary(rows) {
-  const { groups, services, builds, imports, slow, orphans, unlinkedBackups, clock, updates, wobbleReconnects, gameVoice } =
+  const { groups, services, builds, imports, slow, orphans, unlinkedBackups, clock, updates, wobbleReconnects, rocketReconnects, boardReconnects, gameVoice } =
     analyze(rows);
   const times = rows
     .map((r) => Date.parse(r.timestamp))
@@ -425,7 +428,7 @@ export function summary(rows) {
     outcomes,
     orphans,
     unlinkedBackups,
-    clock, updates, wobbleReconnects, gameVoice,
+    clock, updates, wobbleReconnects, rocketReconnects, boardReconnects, gameVoice,
     services: Object.fromEntries(services),
     builds: Array.from(builds, ([build, events]) => ({
       build,

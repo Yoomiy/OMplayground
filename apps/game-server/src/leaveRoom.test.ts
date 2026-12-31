@@ -3,6 +3,7 @@ import { persistPlayerLeave } from "./sessionPersistence";
 import {
   assignPlayer,
   getOrCreateRoom,
+  hasOtherRoomSocket,
   preservesHostOnDisconnect,
   removePlayerFromRoom
 } from "./room";
@@ -166,4 +167,25 @@ describe("LEAVE_ROOM persistence (mirrors disconnect)", () => {
     assignPlayer(classroomRoom, "student", "Student");
     expect(preservesHostOnDisconnect(classroomRoom)).toBe(true);
   });
+});
+
+it("only the last player tab triggers host transfer and rejoining does not take it back", () => {
+  const sessionId = "host-tabs";
+  const room = getOrCreateRoom(sessionId, {
+    gameId: "g", gameKey: tictactoeModule.key, module: tictactoeModule, gender: "boy", hostId: "host"
+  });
+  assignPlayer(room, "host", "Host");
+  assignPlayer(room, "guest", "Guest");
+  const data = { userId: "host", sessionId, isSpectator: false };
+  const peers = [
+    { id: "first", data }, { id: "observer", data: { ...data, isSpectator: true } },
+    { id: "guest", data: { ...data, userId: "guest" } }, { id: "second", data }
+  ];
+  expect(hasOtherRoomSocket(peers, "first", sessionId, "host", false)).toBe(true);
+  expect(hasOtherRoomSocket(peers.slice(1), "second", sessionId, "host", false)).toBe(false);
+  expect(removePlayerFromRoom(sessionId, "host").newHostId).toBe("guest");
+  room.paused = true;
+  assignPlayer(room, "host", "Host");
+  expect(room.hostId).toBe("guest");
+  expect(room.players.size).toBe(2);
 });

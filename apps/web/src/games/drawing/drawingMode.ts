@@ -46,3 +46,8 @@ export interface LocalDrawingMode {
 }
 
 export type DrawingMode = CanonicalDrawingMode | LocalDrawingMode;
+
+/** Only the binding for the current socket's snapshot may unlock editing. */
+export function drawingReady(mode: DrawingMode["kind"], token: string | null, bound: string | null) {
+  return mode === "local" || (!!token && token === bound);
+}

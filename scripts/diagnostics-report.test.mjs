@@ -236,3 +236,17 @@ test("counts game voice transitions without recording kid activity or remote ide
   assert.match(report(rows), /spatial.connected 1/);
   assert.match(humanReport(rows), /room\.micFailed\s+1/);
 });
+
+test("separates board readmission from Rocket and Wobble recovery", () => {
+  const rows = [
+    event("a", "BOARD_RECONNECT", { outcome: "interrupted" }),
+    event("a", "BOARD_RECONNECT", { outcome: "recovered" }),
+    { ...frame("b", "ready", 1), message: "Embedded game connection recovered",
+      context: { game: "rocket", appArea: "embedded-game", reconnectMs: 25000 } },
+  ];
+  assert.deepEqual(summary(rows).boardReconnects, { interrupted: 1, recovered: 1 });
+  assert.deepEqual(summary(rows).rocketReconnects, { recovered: 1, after20s: 1 });
+  assert.deepEqual(summary(rows).wobbleReconnects, {});
+  assert.match(report(rows), /Board reconnects/);
+  assert.match(humanReport(rows), /Rocket reconnects/);
+});

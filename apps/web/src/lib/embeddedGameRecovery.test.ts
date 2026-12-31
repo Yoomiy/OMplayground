@@ -161,12 +161,15 @@ it("allows Wobble recovery after 35 seconds and cancels the old watchdog", () =>
   }), "game-server");
 });
 
-it.each([false, true])("bounds repeated Wobble disconnects after live=%s", (live) => {
+it.each([
+  ["rocket", false, 20000], ["rocket", true, 30000],
+  ["wobble", false, 20000], ["wobble", true, 90000],
+] as const)("bounds repeated %s disconnects after live=%s", (game, live, deadline) => {
   vi.useFakeTimers();
-  const { recovery, onFailure } = fixture("race", "wobble");
+  const { recovery, onFailure } = fixture("race", game);
   if (live) recovery.live();
   recovery.joining();
-  vi.advanceTimersByTime(live ? 89000 : 19000);
+  vi.advanceTimersByTime(deadline - 1000);
   recovery.joining();
   expect(onFailure).not.toHaveBeenCalled();
   vi.advanceTimersByTime(1000);

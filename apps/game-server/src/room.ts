@@ -132,8 +132,34 @@ export function getOrCreateRoom<State>(
     paused: meta.paused === true,
     peakPlayerCount: meta.peakPlayerCount ?? 0
   };
+  if (created.paused) freezeChessClock(created, true);
   rooms.set(sessionId, created as Room<unknown>);
   return created;
+}
+
+// A paused snapshot stores remaining milliseconds, never a running timestamp.
+// Older saves have a timestamp but no reliable record of when play stopped.
+export function freezeChessClock(room: Room<unknown>, restored = false) {
+  if (room.gameKey !== "chess") return;
+  const state = room.state as ChessState;
+  if (state.status !== "playing" || state.timeControl?.mode !== "timed" ||
+      !state.clocks || state.lastTickAt == null) return;
+  const elapsed = restored ? 0 : Math.max(0, Date.now() - state.lastTickAt);
+  const remainingMs = Math.max(0, state.clocks[state.next] - elapsed);
+  room.state = {
+    ...state, lastTickAt: null, clockPaused: true,
+    clocks: { ...state.clocks, [state.next]: remainingMs }
+  };
+  return remainingMs;
+}
+
+export function restartChessClock(room: Room<unknown>) {
+  if (room.gameKey !== "chess") return;
+  const state = room.state as ChessState & { clockPaused?: boolean };
+  if (!state.clockPaused || state.status !== "playing" || state.timeControl?.mode !== "timed") return;
+  const { clockPaused, ...running } = state;
+  room.state = { ...running, lastTickAt: Date.now() };
+  return running.clocks?.[running.next];
 }
 
 /**
@@ -175,6 +201,14 @@ export function missingPlayers<S>(room: Room<S>): RoomPlayer[] {
 
 export function connectedPlayers<S>(room: Room<S>): RoomPlayer[] {
   return Array.from(room.players.values());
+}
+
+export function hasOtherRoomSocket(
+  peers: readonly { id: string; data: { userId?: string; sessionId?: string; isSpectator?: boolean } }[],
+  socketId: string, sessionId: string, userId: string, spectator: boolean
+) {
+  return peers.some(peer => peer.id !== socketId && peer.data.userId === userId &&
+    peer.data.sessionId === sessionId && peer.data.isSpectator === spectator);
 }
 
 export function preservesHostOnDisconnect<S>(room: Room<S>): boolean {

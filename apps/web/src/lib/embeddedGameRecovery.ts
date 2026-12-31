@@ -171,15 +171,16 @@ export function createEmbeddedRecovery(options: {
     },
     request,
     joining() {
-      // One deadline per Wobble outage. Repeated socket closes must not
+      // One deadline per outage. Repeated socket closes must not
       // extend it or reset the initial entry timeout.
-      if (options.game === "wobble" && stage === "join") return;
+      if (stage === "join") return;
       if (stage === "live") {
         interruptedAt = performance.now();
         record("game_interrupted", identity);
       }
       if (stage === "live") emit("warn", "Embedded game connection interrupted", "CONNECTION_LOST");
-      watch("join", settled && options.game === "wobble" ? 90_000 : 20_000);
+      const recoveryMs = options.game === "wobble" ? 90_000 : 30_000;
+      watch("join", settled ? recoveryMs : 20_000);
     },
     live() {
       if (options.signal.aborted || failed) return;

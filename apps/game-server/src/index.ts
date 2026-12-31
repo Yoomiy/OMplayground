@@ -38,6 +38,9 @@ import {
   canResumeGame,
   canStopGame,
   connectedPlayers,
+  hasOtherRoomSocket,
+  freezeChessClock,
+  restartChessClock,
   deleteRoom,
   getOrCreateRoom,
   isClassroomDrawingRoom,
@@ -636,13 +639,7 @@ io.on("connection", (socket) => {
 
   async function hasConcurrentPlayerSocket(sessionId: string) {
     const connected = await io.in(`session:${sessionId}`).fetchSockets();
-    return connected.some(
-      (peer) =>
-        peer.id !== socket.id &&
-        peer.data.userId === userId &&
-        peer.data.sessionId === sessionId &&
-        peer.data.isSpectator === (socket.data.isSpectator === true)
-    );
+    return hasOtherRoomSocket(connected, socket.id, sessionId, userId, socket.data.isSpectator === true);
   }
 
   async function persistChildSpectators(room: Room<unknown>): Promise<void> {
@@ -918,6 +915,14 @@ io.on("connection", (socket) => {
     return applied;
   }
 
+  function logChessClock(sessionId: string, transition: "manual_pause" | "auto_pause" | "resume", remainingMs?: number) {
+    if (remainingMs === undefined) return;
+    logger.info({
+      sessionId, protocol: "socket", message: "Timed chess clock transition",
+      context: { event: "CHESS_CLOCK", transition, remainingMs }
+    });
+  }
+
   async function resumeRoom(room: Room<unknown>): Promise<boolean> {
     if (supabaseAdmin && !isClassroomDrawingRoom(room)) {
       const resumed = await persistGameResumed({
@@ -927,6 +932,7 @@ io.on("connection", (socket) => {
       });
       if (!resumed) return false;
     }
+    logChessClock(room.sessionId, "resume", restartChessClock(room));
     room.paused = false;
     io.to(`session:${room.sessionId}`).emit("ROOM_EVENT", {
       sessionId: room.sessionId,
@@ -2063,6 +2069,8 @@ io.on("connection", (socket) => {
         return;
       }
       const wasPaused = room.paused;
+      const beforePause = room.state;
+      const remainingMs = freezeChessClock(room);
       const previousRematch = room.rematch;
       room.paused = true;
       room.rematch = undefined;
@@ -2078,6 +2086,7 @@ io.on("connection", (socket) => {
       } catch (err) {
         // Do not leave the live room paused when its durable pause failed and
         // the caller is about to receive a failed acknowledgement.
+        if (room.gameKey === "chess") room.state = beforePause;
         room.paused = wasPaused;
         room.rematch = previousRematch;
         logger.error({
@@ -2095,6 +2104,7 @@ io.on("connection", (socket) => {
         });
         return;
       }
+      logChessClock(sessionId, "manual_pause", remainingMs);
       io.to(`session:${sessionId}`).emit("ROOM_EVENT", {
         sessionId,
         kind: "GAME_PAUSED"
@@ -2492,6 +2502,13 @@ io.on("connection", (socket) => {
     }
     const room = getRoom(sessionId);
     const classroomOwnedBoard = (before ?? room)?.drawingContext?.boardMode === "classroom";
+    const shouldPause = before && !before.paused && before.hasBeenActive &&
+      !before.module.isTerminal(before.state) && before.players.size < before.minPlayers;
+    if (before && shouldPause) {
+      logChessClock(sessionId, "auto_pause", freezeChessClock(before));
+      before.paused = true;
+      before.rematch = undefined;
+    }
     if (supabaseAdmin && !classroomOwnedBoard) {
       const connected = room
         ? connectedPayload(room)
@@ -2505,29 +2522,20 @@ io.on("connection", (socket) => {
         gameState: before?.state,
         peakPlayerCount: before?.peakPlayerCount
       });
-      if (room && !room.paused && room.hasBeenActive && !room.module.isTerminal(room.state) && room.players.size < room.minPlayers) {
-        room.paused = true;
-        room.rematch = undefined;
+      if (room && shouldPause) {
         await persistGamePaused({
           supabase: supabaseAdmin,
           sessionId,
           gameState: room.state,
           ...connected
         });
-        io.to(`session:${sessionId}`).emit("ROOM_EVENT", {
-          sessionId,
-          kind: "GAME_PAUSED"
-        });
       }
-    } else {
-      if (room && !room.paused && room.hasBeenActive && !room.module.isTerminal(room.state) && room.players.size < room.minPlayers) {
-        room.paused = true;
-        room.rematch = undefined;
-        io.to(`session:${sessionId}`).emit("ROOM_EVENT", {
-          sessionId,
-          kind: "GAME_PAUSED"
-        });
-      }
+    }
+    if (room && shouldPause) {
+      io.to(`session:${sessionId}`).emit("ROOM_EVENT", {
+        sessionId,
+        kind: "GAME_PAUSED"
+      });
     }
     if (result.newHostId) {
       io.to(`session:${sessionId}`).emit("ROOM_EVENT", {

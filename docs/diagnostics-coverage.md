@@ -172,3 +172,22 @@ reconnecting, recovered, unavailable, blocked and micFailed per session.
 A single outage can cause multiple transitions. Recovered means LiveKit
 connected again. Test listening and speaking separately. These technical
 events never count as game time. Classroom recovery has its own tracker.
+
+## Board and Rocket interruptions
+
+- In game-server logs, pair `CHESS_CLOCK` transitions by session. The active
+  side's `remainingMs` at `auto_pause` or `manual_pause` should match the
+  next `resume`. Auto pause records the in-memory freeze before persistence.
+  Check `SOCKET_DISCONNECT_LEAVE_FAILED` and pause/resume acknowledgements
+  for write failures. A resume from an older save may lack a matching pause.
+- `boardReconnects` counts `BOARD_RECONNECT` events after admission.
+  Recovery requires a successful JOIN_ROOM acknowledgement. Automatic
+  recovery gets six Socket.IO attempts. Initial entry gets two retries.
+  Delays vary with network timeouts. Manual retries start separately.
+  For drawing, also check the server's canonical sync acknowledgement.
+  Readmission alone cannot establish that editing was unlocked. The client
+  blocks edits while disconnected and until the new document is bound.
+- `rocketReconnects` follows the same event definitions as `wobbleReconnects`.
+  Initial join gets 20 seconds. Once live, each Rocket outage gets 30 seconds
+  and each Wobble outage gets 90 seconds. Compare `after20s` to recovered
+  counts. Client deadlines and server seat reservations start independently.

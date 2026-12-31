@@ -175,7 +175,21 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
   useEffect(() => {
     let cancelled = false;
     setParticipationMode("joining");
+    let admitted = false;
+    let interruptedAt: number | undefined;
+    const reportRecovery = (outcome: "interrupted" | "recovered" | "failed") => {
+      if (interruptedAt === undefined || cancelled) return;
+      reportTelemetry({
+        level: outcome === "failed" ? "warn" : "info",
+        message: "Board room connection " + outcome,
+        sessionId,
+        context: { appArea: "game-session", event: "BOARD_RECONNECT", outcome,
+          attemptId: startup.attemptId, reconnectMs: Math.round(performance.now() - interruptedAt) }
+      }, "game-server");
+      if (outcome !== "interrupted") interruptedAt = undefined;
+    };
     const onReconnectFailed = () => {
+      reportRecovery("failed");
       setCanRetryConnection(true);
       setStatus("לא הצלחנו להתחבר מחדש לחדר.");
     };
@@ -199,6 +213,11 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
       });
       socketRef.current = s;
       s.on("disconnect", () => {
+        setDrawingSync(null);
+        if (admitted && s.active && interruptedAt === undefined) {
+          interruptedAt = performance.now();
+          reportRecovery("interrupted");
+        }
         setParticipationMode("joining");
         setCanRetryConnection(!s.active);
         setStatus(s.active ? "החיבור לחדר נותק. מנסים להתחבר מחדש…" : "החיבור לחדר נותק.");
@@ -224,6 +243,7 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
             error?: { code?: string; message?: string };
           }) => {
             if (cancelled || !s.connected) return;
+            if (error || !ack?.ok) reportRecovery("failed");
             if (ack?.error?.code === "RECESS_DENIED") {
               closeRecess();
               return;
@@ -247,6 +267,10 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
               setStatus(ack?.error?.message ?? "ההצטרפות לחדר נכשלה. אפשר לנסות שוב.");
               return;
             }
+            // Keep initial entry fast. Allow longer recovery for an existing seat.
+            admitted = true;
+            s.io.reconnectionAttempts(6);
+            reportRecovery("recovered");
             startup.admitted();
             setStatus("מחובר");
             setParticipationMode(ack?.spectator ? "spectator" : "player");
@@ -362,11 +386,12 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
       });
 
       s.on("DRAWING_SYNC", (payload: { sessionId?: string; yjsUpdate?: string; syncToken?: string }) => {
-        if (payload.sessionId !== sessionId || typeof payload.yjsUpdate !== "string" || typeof payload.syncToken !== "string") return;
+        if (cancelled || !s.connected || payload.sessionId !== sessionId || typeof payload.yjsUpdate !== "string" || typeof payload.syncToken !== "string") return;
         setDrawingSync({ update: payload.yjsUpdate, token: payload.syncToken });
       });
 
       s.on("connect_error", (err: Error) => {
+        if (!s.active) reportRecovery("failed");
         reportTelemetry(
           {
             level: "error",
@@ -654,7 +679,7 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
 
   const drawingMode = useMemo(() => ({
     kind: "canonical" as const,
-    initialSync: drawingSync,
+    initialSync: participationMode === "joining" ? null : drawingSync,
     viewportRole: "independent" as const,
     canClear: !isStaffObserver && !isChildSpectator && participationMode === "player" && !paused,
     sendDelta: onLiveDelta,
