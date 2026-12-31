@@ -289,6 +289,7 @@ export function mountVoxel(host, options) {
     plugins: [react()],
     resolve: {
       alias: {
+        "@/utils/telemetry": join(web, "tools/voxel-fixture-telemetry.ts"),
         "@": join(web, "src"),
         "@playground/game-logic": gameLogicSource,
         "@playground/voxel-runtime": join(temp, "runtime.ts"),

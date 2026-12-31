@@ -92,6 +92,8 @@ probe.cleanup=async()=>{root.unmount();await probe.session.close();for(const g o
     esbuild: { jsx: "automatic" },
     resolve: {
       alias: {
+        "@/utils/telemetry": join(web, "tools/voxel-fixture-telemetry.ts"),
+        "@": join(web, "src"),
         react: join(repo, "node_modules/react"),
         "react-dom": join(repo, "node_modules/react-dom"),
         "livekit-client": join(
