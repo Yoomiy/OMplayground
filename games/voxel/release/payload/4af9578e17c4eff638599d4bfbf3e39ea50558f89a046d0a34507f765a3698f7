@@ -1,9 +1,9 @@
 {
-  "buildId": "4a2f8ab20aa672e7ff86da9a24c1940b2399ef7a7cc27ada6c6c67a4c56f92d7",
+  "buildId": "d6d454f15030a64826e731e5addf8ba2d2ea271411d2bb8ae62c612fc4a12f3b",
   "engineHash": "83a2ee1a6f731a6b6f515f16a121ca38311bb126266508d394177127f8ea1237",
   "contentHash": "2901239743859cde06ec4544cb84bb22f0c6062c4f83234dc2f8ac0d380cd21a",
-  "clientHash": "9be950f23ed8e13ce525951f6a6352c9f2abe8dd048589592a9c55bfb635e5ea",
-  "serverHash": "07fadca7b3ad580e72708712ff633b19da2cd527f56bfdb41477273df8c80969",
+  "clientHash": "a361519c165d376f74b03485a47d6bba2947cd4de54eb35672a80995ce213822",
+  "serverHash": "c4f4b95e8935be25a69d88ca734c882d74990507880c7ffbad5045b1c712d423",
   "client": [
     {
       "path": "assets/break-DPSoepx8.ogg",
@@ -126,8 +126,8 @@
       "hash": "3eba68d7069335da8b4813e3ac4ebc1fd632fd4d33ae70916a6686085b5f8dce"
     },
     {
-      "path": "assets/index-aDff3ifu.js",
-      "hash": "d1d53698b8b04b5b1f5ca925888fe82d35d1f7ddb548d7d1269b9fd9455ac2f8"
+      "path": "assets/index-D_3y_7fG.js",
+      "hash": "fa1aec9a557325a4497993dd72a36ce69617070d14975f0135b75beb0e6700b8"
     },
     {
       "path": "assets/index-P3AiFv1J.css",
@@ -311,7 +311,7 @@
     },
     {
       "path": "index.html",
-      "hash": "7f542f3d5a8044a06c415254419a48433c2987082e54074c5e049e1a7a6d3437"
+      "hash": "71d1828eecff8a5216c590e73d56f45469e8c2ee36797982224ed91394463230"
     },
     {
       "path": "voxel-audio-NOTICE.txt",
@@ -321,7 +321,7 @@
   "server": [
     {
       "path": "build.json",
-      "hash": "9e0bef4c35e7f3a04240315d98831a08909945f6ab5c1fc7e3aa98a0653924a0"
+      "hash": "f0c378157b6169ade1b26ec9daa1224609f7f9bd18d937f355ad20f23801b361"
     },
     {
       "path": "content.json",

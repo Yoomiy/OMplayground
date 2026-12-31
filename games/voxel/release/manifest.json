@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "buildId": "4a2f8ab20aa672e7ff86da9a24c1940b2399ef7a7cc27ada6c6c67a4c56f92d7",
+  "buildId": "d6d454f15030a64826e731e5addf8ba2d2ea271411d2bb8ae62c612fc4a12f3b",
   "inputs": [
     {
       "path": "LICENSE",
@@ -212,7 +212,7 @@
     },
     {
       "path": "src/client/runtime.ts",
-      "hash": "e25eb048c276818ccf53dac74c68b06c51c3107c52b72c913c1857dbbeea95d9"
+      "hash": "6814a55308a71bcb2240c18335ec729224c2ffb5162be64a87df9b6eaafcc052"
     },
     {
       "path": "src/client/sounds/NOTICE",
@@ -902,7 +902,7 @@
     },
     {
       "path": "artifacts/build.json",
-      "hash": "9e0bef4c35e7f3a04240315d98831a08909945f6ab5c1fc7e3aa98a0653924a0"
+      "hash": "f0c378157b6169ade1b26ec9daa1224609f7f9bd18d937f355ad20f23801b361"
     },
     {
       "path": "artifacts/content-bindings.ts",
@@ -918,7 +918,7 @@
     },
     {
       "path": "artifacts/release.json",
-      "hash": "326bb797c18e0d4dfa8acf0d77347db955c8212188da2bb7726232c1e05d5e1d"
+      "hash": "4af9578e17c4eff638599d4bfbf3e39ea50558f89a046d0a34507f765a3698f7"
     },
     {
       "path": "dist-client/assets/break-DPSoepx8.ogg",
@@ -1041,12 +1041,12 @@
       "hash": "3eba68d7069335da8b4813e3ac4ebc1fd632fd4d33ae70916a6686085b5f8dce"
     },
     {
-      "path": "dist-client/assets/index-P3AiFv1J.css",
-      "hash": "9fa2a5f4e45de30243c0269a36f22ec695d3d68663b468cfa21e2d0c23ffe50d"
+      "path": "dist-client/assets/index-D_3y_7fG.js",
+      "hash": "fa1aec9a557325a4497993dd72a36ce69617070d14975f0135b75beb0e6700b8"
     },
     {
-      "path": "dist-client/assets/index-aDff3ifu.js",
-      "hash": "d1d53698b8b04b5b1f5ca925888fe82d35d1f7ddb548d7d1269b9fd9455ac2f8"
+      "path": "dist-client/assets/index-P3AiFv1J.css",
+      "hash": "9fa2a5f4e45de30243c0269a36f22ec695d3d68663b468cfa21e2d0c23ffe50d"
     },
     {
       "path": "dist-client/assets/ladder1-C_gYzPoM.ogg",
@@ -1226,7 +1226,7 @@
     },
     {
       "path": "dist-client/index.html",
-      "hash": "7f542f3d5a8044a06c415254419a48433c2987082e54074c5e049e1a7a6d3437"
+      "hash": "71d1828eecff8a5216c590e73d56f45469e8c2ee36797982224ed91394463230"
     },
     {
       "path": "dist-client/voxel-audio-NOTICE.txt",
@@ -1234,7 +1234,7 @@
     },
     {
       "path": "dist-server/build.json",
-      "hash": "9e0bef4c35e7f3a04240315d98831a08909945f6ab5c1fc7e3aa98a0653924a0"
+      "hash": "f0c378157b6169ade1b26ec9daa1224609f7f9bd18d937f355ad20f23801b361"
     },
     {
       "path": "dist-server/content.json",
