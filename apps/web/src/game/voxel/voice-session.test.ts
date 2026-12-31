@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+vi.mock("@/utils/telemetry", () => ({ reportTelemetry: vi.fn() }));
+import { reportTelemetry } from "@/utils/telemetry";
+import { voiceDiagnostics } from "../voiceDiagnostics";
 import type { VoxelApi } from "./session-api";
 import type { VoiceScene } from "@playground/voxel-runtime";
 
@@ -149,6 +152,45 @@ describe("voxel uses LiveKit's connection lifecycle", () => {
     expect(token).toHaveBeenCalledOnce();
     expect(session.state.phase).toBe("blocked");
   });
+  it("records SDK recovery separately from admission and subsequent microphone restoration", async () => {
+    vi.mocked(reportTelemetry).mockClear();
+    const token = vi.fn(async () => grant);
+    session = new RoomVoiceSession(token, voiceDiagnostics("room", "test"), vi.fn());
+    await session.start();
+    await session.microphone(true);
+    mocks.rooms[0].emit("Reconnecting");
+    await vi.advanceTimersByTimeAsync(750);
+    mocks.rooms[0].emit("Reconnected");
+    mocks.rooms[0].emit("Disconnected");
+    token.mockRejectedValueOnce(new Error("offline"));
+    await vi.advanceTimersByTimeAsync(3500);
+    const events = vi.mocked(reportTelemetry).mock.calls.map(([entry]) => entry.context);
+    expect(events.filter(c => c?.outcome === "recovered")).toEqual([
+      expect.objectContaining({ recoveryPath: "sdk", admissionAttempts: 0, reconnectMs: 750, micRestore: "retained" }),
+      expect.objectContaining({ recoveryPath: "freshToken", admissionAttempts: 2, micRestore: "pending" }),
+    ]);
+    expect(events).toContainEqual(expect.objectContaining({ outcome: "micRestore", micRestore: "restored" }));
+    const recovered = events.filter(c => c?.outcome === "recovered");
+    expect(recovered[1]?.recoveryId).toBeTruthy();
+    expect(recovered[0]?.recoveryId).not.toBe(recovered[1]?.recoveryId);
+    expect(events.find(c => c?.outcome === "micRestore")?.recoveryId).toBe(recovered[1]?.recoveryId);
+    expect(JSON.stringify(events)).not.toContain(grant.token);
+  });
+
+  it("reports background readmission without claiming microphone restoration", async () => {
+    vi.mocked(reportTelemetry).mockClear();
+    session = new RoomVoiceSession(async () => grant, voiceDiagnostics("room", "test"), vi.fn());
+    await session.start();
+    await session.microphone(true);
+    Object.assign(document, { visibilityState: "hidden", hidden: true });
+    mocks.rooms[0].emit("Disconnected");
+    await vi.advanceTimersByTimeAsync(1300);
+    expect(vi.mocked(reportTelemetry).mock.calls.at(-1)?.[0].context).toMatchObject({
+      outcome: "recovered", recoveryPath: "freshToken", background: true,
+      backgroundAtStart: true, micRestore: "background",
+    });
+  });
+
   it("allows fresh capture after reconnect interrupts publication", async () => {
     ordinary();
     await session.start();

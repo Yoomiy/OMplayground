@@ -16,6 +16,7 @@ import { useIsAdmin } from "@/hooks/useIsAdmin";
 import { LazyGameBoard } from "@/game/lazyBoards";
 import { desktopPanelClass } from "@/components/KidDesktopShell";
 import { GameVoicePanel } from "@/components/GameVoicePanel";
+import { drawingDiagnostics } from "./drawingDiagnostics";
 import { reportTelemetry } from "@/utils/telemetry";
 
 type RoomEvent =
@@ -108,6 +109,23 @@ export interface GameSessionContainerProps {
   sessionId: string;
 }
 
+function ChessReturnNotice({ until }: { until: number }) {
+  const [seconds, setSeconds] = useState(() => Math.ceil((until - performance.now()) / 1000));
+  useEffect(() => {
+    const refresh = () => setSeconds(Math.max(0, Math.ceil((until - performance.now()) / 1000)));
+    refresh();
+    const timer = window.setInterval(refresh, 500);
+    return () => window.clearInterval(timer);
+  }, [until]);
+  return (
+    <div className="mb-3 rounded-xl bg-amber-100 p-3 font-bold text-amber-950" dir="rtl">
+      החיבור של היריב נותק. השעון ממשיך לרוץ ואפשר לשחק בתורך.
+      {" "}זמן לחזרה לפני הפסד אוטומטי:{" "}
+      <span role="timer" dir="ltr">{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}</span>
+    </div>
+  );
+}
+
 export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
   const navigate = useNavigate();
   const { user } = useAuth();
@@ -125,18 +143,20 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
   const isChildSpectator = !isStaff && participationMode === "spectator";
   const socketRef = useRef<Socket | null>(null);
   const [startup] = useState(() => createBoardStartup(sessionId));
+  const drawingTrace = useMemo(() => drawingDiagnostics(sessionId, startup.attemptId), [sessionId, startup]);
   useEffect(() => {
     let active = true;
-    const hide = (event: PageTransitionEvent) => { if (!event.persisted) startup.exit(); };
+    const hide = (event: PageTransitionEvent) => { if (!event.persisted) { drawingTrace.exit(); startup.exit(); } };
     // StrictMode can immediately dispose the first effect before a connection starts.
     queueMicrotask(() => { if (active) startup.start(); });
     window.addEventListener("pagehide", hide, true);
     return () => {
       active = false;
       window.removeEventListener("pagehide", hide, true);
+      drawingTrace.exit();
       startup.exit();
     };
-  }, [startup]);
+  }, [startup, drawingTrace]);
   const closeRecess = useContext(RecessEndedContext);
   const [canRetryConnection, setCanRetryConnection] = useState(false);
   const [gameKey, setGameKey] = useState<string | null>(null);
@@ -153,6 +173,7 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
   const [rematchClosed, setRematchClosed] = useState<RematchClosure | null>(null);
   const [rematch, setRematch] = useState<RematchState | null>(null);
   const [endOverlay, setEndOverlay] = useState<EndOverlay | null>(null);
+  const [chessReturnUntil, setChessReturnUntil] = useState<number | null>(null);
   const [idle, setIdle] = useState(true);
   const [boardReady, setBoardReady] = useState<boolean>();
   const onBoardStartup = useCallback((game: string, loaded: boolean) => {
@@ -177,14 +198,20 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
     setParticipationMode("joining");
     let admitted = false;
     let interruptedAt: number | undefined;
+    let retryAttempt = 0;
+    let cycle = 0;
+    const onReconnectAttempt = (attempt: number) => {
+      if (interruptedAt !== undefined) retryAttempt = attempt;
+    };
     const reportRecovery = (outcome: "interrupted" | "recovered" | "failed") => {
       if (interruptedAt === undefined || cancelled) return;
       reportTelemetry({
         level: outcome === "failed" ? "warn" : "info",
         message: "Board room connection " + outcome,
+        dedupeKey: startup.attemptId + ":" + cycle,
         sessionId,
         context: { appArea: "game-session", event: "BOARD_RECONNECT", outcome,
-          attemptId: startup.attemptId, reconnectMs: Math.round(performance.now() - interruptedAt) }
+          attemptId: startup.attemptId, cycle, retryAttempt, reconnectMs: Math.round(performance.now() - interruptedAt) }
       }, "game-server");
       if (outcome !== "interrupted") interruptedAt = undefined;
     };
@@ -216,12 +243,15 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
         setDrawingSync(null);
         if (admitted && s.active && interruptedAt === undefined) {
           interruptedAt = performance.now();
+          retryAttempt = 0;
+          cycle++;
           reportRecovery("interrupted");
         }
         setParticipationMode("joining");
         setCanRetryConnection(!s.active);
         setStatus(s.active ? "החיבור לחדר נותק. מנסים להתחבר מחדש…" : "החיבור לחדר נותק.");
       });
+      s.io.on("reconnect_attempt", onReconnectAttempt);
       s.io.on("reconnect_failed", onReconnectFailed);
 
       s.on("connect", () => {
@@ -293,11 +323,14 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
           missingPlayers?: RoomPlayer[];
           paused?: boolean;
           idle?: boolean;
+          chessReturnMs?: number;
           canResume?: boolean;
           rematch?: RematchState | null;
           rematchClosed?: RematchClosure | null;
         }) => {
           setIdle(payload.idle !== false);
+          setChessReturnUntil(typeof payload.chessReturnMs === "number"
+            ? performance.now() + payload.chessReturnMs : null);
           if (payload?.gameKey) {
             setGameKey(payload.gameKey);
           }
@@ -413,6 +446,7 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
     return () => {
       cancelled = true;
       const socket = socketRef.current;
+      socket?.io.off("reconnect_attempt", onReconnectAttempt);
       socket?.io.off("reconnect_failed", onReconnectFailed);
       socket?.removeAllListeners();
       socket?.disconnect();
@@ -679,6 +713,7 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
 
   const drawingMode = useMemo(() => ({
     kind: "canonical" as const,
+    onInteraction: drawingTrace.interaction,
     initialSync: participationMode === "joining" ? null : drawingSync,
     viewportRole: "independent" as const,
     canClear: !isStaffObserver && !isChildSpectator && participationMode === "player" && !paused,
@@ -690,6 +725,7 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
     acknowledgeDrawingSync,
     clearDrawing,
     drawingSync,
+    drawingTrace,
     isStaffObserver,
     isChildSpectator,
     participationMode,
@@ -797,6 +833,8 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
           "min-h-[560px] p-4",
           { backdropBlur: gameKey !== "drawing" }
         )}>
+          {chessReturnUntil !== null && participationMode === "player" && !endOverlay &&
+            <ChessReturnNotice until={chessReturnUntil} />}
           {paused ? (
             <div className="mb-4 rounded-xl border border-amber-300 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/10 p-3 text-sm text-amber-800 dark:text-amber-300">
               <p className="font-bold">המשחק מושהה ונשמר להמשך.</p>
@@ -823,7 +861,7 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
                 mySymbol,
                 myUserId: myUserId ?? "",
                 onIntent,
-                isHost: iAmHost,
+                isHost: iAmHost && chessReturnUntil === null,
                 canRequestRematch: !isStaffObserver && participationMode === "player" && !rematchClosed,
                 canDeclineRematch: rematch?.requestedBy !== myUserId,
                 rematchClosed,

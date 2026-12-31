@@ -52,6 +52,9 @@ function formatTime(ms: number): string {
 
 function gameOverHeadline(state: ChessState, mySeat: "w" | "b" | null): string {
   if (state.status === "draw") return "תיקו!";
+  if (state.abandoned) {
+    return state.winner === "w" ? "לבן ניצח כי שחור לא חזר למשחק" : "שחור ניצח כי לבן לא חזר למשחק";
+  }
   if (state.timeoutWinner) {
     return state.timeoutWinner === "w" ? "לבן ניצח בזמן!" : "שחור ניצח בזמן!";
   }

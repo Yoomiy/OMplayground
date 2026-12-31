@@ -173,6 +173,21 @@ A single outage can cause multiple transitions. Recovered means LiveKit
 connected again. Test listening and speaking separately. These technical
 events never count as game time. Classroom recovery has its own tracker.
 
+Match voice transitions and mic restoration by `recoveryId`. Compare
+`reconnectMs`, `backgroundAtStart` and `background` for each recovery.
+`recoveryPath` separates SDK recovery (`sdk`), a new admission
+(`freshToken`) and retries before the first successful join (`initialRetry`).
+`admissionAttempts` counts application requests since interruption. LiveKit
+handles its internal retries independently. The report shows recovery paths,
+background recoveries, multiple admission attempts and maximum duration.
+
+For `micRestore`, `retained` means the app still reports an active mic.
+`background` and `listenOnly` indicate skipped capture. `off` means no
+restore was requested. Match `pending` to a later `micRestore` outcome of
+`restored`, `cancelled` or `failed`. A missing follow-up is unresolved.
+`micFailed` may describe the same failed capture. Successful publication
+cannot establish that another person heard the audio.
+
 ## Board and Rocket interruptions
 
 - In game-server logs, pair `CHESS_CLOCK` transitions by session. The active
@@ -184,10 +199,43 @@ events never count as game time. Classroom recovery has its own tracker.
   Recovery requires a successful JOIN_ROOM acknowledgement. Automatic
   recovery gets six Socket.IO attempts. Initial entry gets two retries.
   Delays vary with network timeouts. Manual retries start separately.
+  Match `attemptId` and `cycle` within the board session. `retryAttempt`
+  comes from the Socket.IO manager. `afterTwoRetries` counts successful
+  readmissions on attempts 3–6. A fresh transport retry sequence can reset
+  the attempt number. Older logs with no number stay out of this count.
   For drawing, also check the server's canonical sync acknowledgement.
   Readmission alone cannot establish that editing was unlocked. The client
   blocks edits while disconnected and until the new document is bound.
+- `drawingInteraction` counts `DRAWING_INTERACTION` events from shared
+  drawing. For a previously editable canvas, match `locked` to `restored`
+  or `exited` within its own `attemptId` and `cycle`. `lockedMs` includes
+  waiting for permission and fresh binding. The report's `maxRestoredMs`
+  excludes exits. Missing end events are unresolved. Unlocking does not
+  prove that the next stroke reached the server.
 - `rocketReconnects` follows the same event definitions as `wobbleReconnects`.
   Initial join gets 20 seconds. Once live, each Rocket outage gets 30 seconds
   and each Wobble outage gets 90 seconds. Compare `after20s` to recovered
   counts. Client deadlines and server seat reservations start independently.
+
+### Timed multiplayer chess
+
+In the game-server logs, match `CHESS_RETURN_PENDING` by session to
+`CHESS_RETURNED`, a pause or a game result. The connected player can still
+finish by a normal move or resignation. A clock can expire during the
+90-second window. `CHESS_DEADLINE` distinguishes timeout from abandonment.
+Check `CHESS_DEADLINE_COMMITTED` for successful persistence, including retries
+after `CHESS_DEADLINE_SAVE_FAILED`. A superseded round or missing logs can
+leave an unmatched event. The diagnostics report's `chess` counters count
+events, including clock expirations with both players online. Server events
+cannot confirm countdown visibility or result delivery to a disconnected tab.
+
+Compare `playerTurn` and `remainingMs` at departure and return. These
+describe the departing player's clock at each server observation.
+`disconnectedMs` measures the reservation interval up to readmission or
+the deciding deadline. `CHESS_DEPARTURE` covers timed departures without
+a new reservation, including a second player leaving (`priorAbsenceMs`).
+`departure` distinguishes an explicit leave or room switch, a client
+disconnect, a transport interruption, a forced server disconnect and
+unknown causes. Client disconnects can include navigation. Transport loss
+can include closing a tab. Neither establishes intent. The report includes
+departure counts, interruptions on turn and maximum observed return time.

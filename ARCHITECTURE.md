@@ -179,6 +179,8 @@ HomePage splits catalog by `games.is_multiplayer`.
 
 Lifecycle: `waiting → playing → paused | completed`. Paused: roster-only rejoin; auto-resume when all reconnect.
 
+In live timed chess the last socket leaving for one player reserves that seat and host role for 90 seconds. Play continues. The game server schedules the earlier of clock expiry and abandonment, with clock expiry winning a tie. A successful return keeps the current position. Manual pauses, both players leaving and server-forced school departures use the pause and save path. The first move starts the chess clock. The return window also applies before that move. See [chess deadlines](apps/game-server/src/chessDeadlines.ts).
+
 ### Solo (`/solo/:gameKey`)
 
 `snake`, `simon`, `whackamole`, `balloonpop`, `drawing`, `alges-escapade`, `hexgl`, `chess-solo`, `breakout-solo` (alias `breakout`). Saves in `solo_game_saves`.

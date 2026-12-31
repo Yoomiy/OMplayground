@@ -474,6 +474,13 @@ export const DrawingCanvas = forwardRef<DrawingCanvasRef, DrawingCanvasProps>(({
     return () => document.body.classList.remove(FOLLOW_HOST_VIEWPORT_BODY_CLASS);
   }, [canonicalReady, modeKind, viewportRole]);
 
+  const interaction = canonicalMode?.onInteraction;
+  const editable = canonicalReady && mySeat !== null && canonicalMode?.canClear === true;
+  React.useLayoutEffect(() => {
+    const surface = interactionSurfaceRef.current;
+    if (surface) interaction?.(editable && !surface.hasAttribute("inert"), !initialYjsSyncToken);
+  }, [interaction, editable, initialYjsSyncToken, viewportRole]);
+
   // Emit local Yjs updates and Awareness changes
   useEffect(() => {
     if (!yjsSession || mySeat === null) return;

@@ -18,6 +18,8 @@ export type VoiceState = Readonly<{
     | "reconnecting"
     | "unavailable"
     | "blocked";
+  admission: number;
+  micRestore?: "pending" | "background" | "listenOnly" | "restored" | "failed" | "cancelled";
   publishAllowed: boolean;
   hidden: boolean;
   microphone: "off" | "asking" | "on" | "denied" | "unavailable";
@@ -34,6 +36,7 @@ export type VoiceState = Readonly<{
 }>;
 const initial: VoiceState = {
   phase: "off",
+  admission: 0,
   publishAllowed: false,
   hidden: false,
   microphone: "off",
@@ -166,6 +169,8 @@ export abstract class GameVoiceSession {
     const owns = () => !this.disposed && this.desired && this.turn === turn;
     this.emit({
       phase: this.attempts ? "reconnecting" : "starting",
+      admission: this.value.admission + 1,
+      micRestore: undefined,
       publishAllowed: false,
     });
     try {
@@ -185,11 +190,11 @@ export abstract class GameVoiceSession {
       room
         .on(RoomEvent.Reconnecting, () => {
           if (this.room === owned && owns())
-            this.emit({ phase: "reconnecting" });
+            this.emit({ phase: "reconnecting", micRestore: undefined });
         })
         .on(RoomEvent.SignalReconnecting, () => {
           if (this.room === owned && owns())
-            this.emit({ phase: "reconnecting" });
+            this.emit({ phase: "reconnecting", micRestore: undefined });
         })
         .on(RoomEvent.Reconnected, () => {
           if (this.room !== owned || !owns()) return;
@@ -233,17 +238,24 @@ export abstract class GameVoiceSession {
         return;
       }
       this.attempts = 0;
+      const publishAllowed = grant.publish && owned.localParticipant.permissions?.canPublish !== false;
       this.emit({
         phase: "connected",
-        publishAllowed:
-          grant.publish &&
-          owned.localParticipant.permissions?.canPublish !== false,
+        publishAllowed,
+        micRestore: !this.restoreMic ? undefined : !publishAllowed ? "listenOnly" :
+          document.hidden ? "background" : "pending",
         hidden: grant.hidden,
       });
       this.tick();
       if (this.restoreMic) {
         this.restoreMic = false;
-        if (grant.publish && !document.hidden) void this.microphone(true);
+        if (publishAllowed && !document.hidden) {
+          void this.microphone(true).then(restored => {
+            if (owns() && this.room === owned && this.value.phase === "connected")
+              this.emit({ micRestore: restored ? "restored" :
+                this.value.microphone === "off" ? "cancelled" : "failed" });
+          });
+        }
       }
     } catch (error) {
       if (room) this.retire(room);

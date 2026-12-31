@@ -41,7 +41,8 @@ function classify({ message, context: c }) {
 }
 
 export function analyze(rows) {
-  const updates = {}, wobbleReconnects = {}, rocketReconnects = {}, boardReconnects = {}, gameVoice = {};
+  const updates = {}, wobbleReconnects = {}, rocketReconnects = {}, boardReconnects = {}, chess = {}, gameVoice = {}, drawingInteraction = {};
+  const count = (bucket, label) => { bucket[label] = (bucket[label] ?? 0) + 1; };
   const clock = {
     discontinuities: 0, guards: 0, startupReads: {},
     health: {}, maxHealthMs: 0, waits: 0, maxWaitMs: 0,
@@ -72,6 +73,22 @@ export function analyze(rows) {
       clockDirectAfterPeer: 0,
     }));
     stats.rows++;
+    if (service === "game-server" && row.source !== "client") {
+      const { event, reason, departure, disconnectedMs, playerTurn } = row.context ?? {};
+      if (["CHESS_RETURN_PENDING", "CHESS_DEPARTURE"].includes(event) &&
+          ["explicit", "server", "client", "transport", "unknown"].includes(departure))
+        count(chess, "departure." + departure);
+      if (event === "CHESS_RETURN_PENDING" && playerTurn === true) count(chess, "onTurn");
+      if (event === "CHESS_RETURNED" && ms(disconnectedMs))
+        chess.maxReturnMs = Math.max(chess.maxReturnMs ?? 0, disconnectedMs);
+      if (["CHESS_RETURN_PENDING", "CHESS_RETURNED", "CHESS_DEADLINE_SAVE_FAILED"].includes(event))
+        chess[event] = (chess[event] ?? 0) + 1;
+      if (["CHESS_DEADLINE", "CHESS_DEADLINE_COMMITTED"].includes(event) &&
+          ["timeout", "abandonment"].includes(reason)) {
+        const label = event + "." + reason;
+        chess[label] = (chess[label] ?? 0) + 1;
+      }
+    }
     if (row.source !== "client") continue;
     const id = key(service, "event", row.eventId);
     if (!row.eventId) stats.noId++;
@@ -88,13 +105,33 @@ export function analyze(rows) {
     if (c?.event === "GAME_VOICE" && ["room", "spatial"].includes(c.mode) &&
         ["connected", "reconnecting", "recovered", "blocked", "unavailable", "micFailed"].includes(c.outcome)) {
       const label = c.mode + "." + c.outcome;
-      gameVoice[label] = (gameVoice[label] ?? 0) + 1;
+      count(gameVoice, label);
+      if (c.outcome === "recovered" && ["freshToken", "sdk", "initialRetry"].includes(c.recoveryPath)) {
+        count(gameVoice, label + "." + c.recoveryPath);
+        if (c.background === true) count(gameVoice, label + ".background");
+        if (ms(c.reconnectMs)) gameVoice.maxRecoveryMs = Math.max(gameVoice.maxRecoveryMs ?? 0, c.reconnectMs);
+        if (c.admissionAttempts > 1) count(gameVoice, "multipleAdmissions");
+        if (["retained", "off", "background", "listenOnly", "pending"].includes(c.micRestore))
+          count(gameVoice, "mic." + c.micRestore);
+      }
+    }
+    if (c?.event === "GAME_VOICE" && c.outcome === "micRestore" &&
+        ["restored", "cancelled", "failed"].includes(c.micRestore)) count(gameVoice, "mic." + c.micRestore);
+    if (c?.event === "DRAWING_INTERACTION" && ["locked", "restored", "exited"].includes(c.outcome)) {
+      count(drawingInteraction, c.outcome);
+      if (c.outcome === "restored" && ms(c.lockedMs))
+        drawingInteraction.maxRestoredMs = Math.max(drawingInteraction.maxRestoredMs ?? 0, c.lockedMs);
     }
     if (c?.event === "HOME_UPDATE" &&
         ["current", "failed", "offered", "dismissed", "accepted"].includes(c.outcome))
       updates[c.outcome] = (updates[c.outcome] ?? 0) + 1;
     if (c?.event === "BOARD_RECONNECT" && ["interrupted", "failed", "recovered"].includes(c.outcome))
-      boardReconnects[c.outcome] = (boardReconnects[c.outcome] ?? 0) + 1;
+      count(boardReconnects, c.outcome);
+    if (c?.event === "BOARD_RECONNECT" && c.outcome === "recovered" &&
+        Number.isInteger(c.retryAttempt) && c.retryAttempt >= 1 && c.retryAttempt <= 6) {
+      count(boardReconnects, "attempt" + c.retryAttempt);
+      if (c.retryAttempt > 2) count(boardReconnects, "afterTwoRetries");
+    }
     if (c?.appArea === "embedded-game" && ["wobble", "rocket"].includes(c.game)) {
       const reconnects = c.game === "rocket" ? rocketReconnects : wobbleReconnects;
       const match = /^Embedded game connection (interrupted|recovered|failed)$/.exec(row.message);
@@ -268,7 +305,7 @@ export function analyze(rows) {
       }
     }
   }
-  return { groups, services, builds, imports, slow, orphans, unlinkedBackups, clock, updates, wobbleReconnects, rocketReconnects, boardReconnects, gameVoice };
+  return { groups, services, builds, imports, slow, orphans, unlinkedBackups, clock, updates, wobbleReconnects, rocketReconnects, boardReconnects, chess, gameVoice, drawingInteraction };
 }
 
 function percentile(values, p) {
@@ -282,9 +319,9 @@ function percentile(values, p) {
     : sorted[Math.ceil(sorted.length * p) - 1];
 }
 
-function backgroundLines({ clock, updates, wobbleReconnects, rocketReconnects, boardReconnects, gameVoice }) {
+function backgroundLines({ clock, updates, wobbleReconnects, rocketReconnects, boardReconnects, chess, gameVoice, drawingInteraction }) {
   const lines = clockLines(clock);
-  for (const [title, counts] of [["Game voice", gameVoice], ["Home updates", updates], ["Wobble reconnects", wobbleReconnects], ["Rocket reconnects", rocketReconnects], ["Board reconnects", boardReconnects]]) {
+  for (const [title, counts] of [["Game voice", gameVoice], ["Home updates", updates], ["Wobble reconnects", wobbleReconnects], ["Rocket reconnects", rocketReconnects], ["Board reconnects", boardReconnects], ["Timed chess", chess], ["Drawing interaction", drawingInteraction]]) {
     const entries = Object.entries(counts);
     if (entries.length) lines.push(title + " · " + entries.map(([k, n]) => k + " " + n).join(", "));
   }
@@ -308,7 +345,7 @@ function clockLines(clock) {
 }
 
 export function report(rows) {
-  const { groups, services, builds, imports, slow, orphans, unlinkedBackups, clock, updates, wobbleReconnects, rocketReconnects, boardReconnects, gameVoice } =
+  const { groups, services, builds, imports, slow, orphans, unlinkedBackups, clock, updates, wobbleReconnects, rocketReconnects, boardReconnects, chess, gameVoice, drawingInteraction } =
     analyze(rows);
   const times = rows
     .map((r) => Date.parse(r.timestamp))
@@ -356,7 +393,7 @@ export function report(rows) {
     "",
     "Completion means first state, solo milestone, board commit with admission, or successful recovery. Solo timing excludes the gap between save lookup and module start. P95 requires 20 samples.",
     "",
-    ...backgroundLines({ clock, updates, wobbleReconnects, rocketReconnects, boardReconnects, gameVoice }).map(text => "- " + text + "\n"),
+    ...backgroundLines({ clock, updates, wobbleReconnects, rocketReconnects, boardReconnects, chess, gameVoice, drawingInteraction }).map(text => "- " + text + "\n"),
     "## Delivery",
     "",
     "| Destination | Service rows | Browser events | Duplicates removed | Missing IDs | Anonymous events | Send failures | Of which 429 | Dropped | Absolute delay over 30s | Peer samples accepted | Peer fallbacks | Direct after peer |",
@@ -394,7 +431,7 @@ export function report(rows) {
 
 // Keep raw account sets, samples and log messages out of all output formats.
 export function summary(rows) {
-  const { groups, services, builds, imports, slow, orphans, unlinkedBackups, clock, updates, wobbleReconnects, rocketReconnects, boardReconnects, gameVoice } =
+  const { groups, services, builds, imports, slow, orphans, unlinkedBackups, clock, updates, wobbleReconnects, rocketReconnects, boardReconnects, chess, gameVoice, drawingInteraction } =
     analyze(rows);
   const times = rows
     .map((r) => Date.parse(r.timestamp))
@@ -428,7 +465,7 @@ export function summary(rows) {
     outcomes,
     orphans,
     unlinkedBackups,
-    clock, updates, wobbleReconnects, rocketReconnects, boardReconnects, gameVoice,
+    clock, updates, wobbleReconnects, rocketReconnects, boardReconnects, chess, gameVoice, drawingInteraction,
     services: Object.fromEntries(services),
     builds: Array.from(builds, ([build, events]) => ({
       build,

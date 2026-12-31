@@ -65,6 +65,7 @@ export interface ChessState {
   lastTickAt?: number | null;              // server ms timestamp of last active moment
   timeControl?: ChessTimeControl;
   timeoutWinner?: ChessSeat | null;
+  abandoned?: boolean;
 }
 
 export interface ChessApplyResult {

@@ -1,3 +1,4 @@
+import { CHESS_RETURN_MS, adjudicateChess, scheduleChess, chessTiming, chessDeparture, type ChessDeparture } from "./chessDeadlines";
 import { CompletionQueue } from "./completionQueue";
 import path from "path";
 import { randomUUID } from "node:crypto";
@@ -551,6 +552,105 @@ io.use(async (socket, next) => {
   }
 });
 
+function roomSnapshot(room: Room<unknown>) {
+  const players = connectedPlayers(room);
+  const roster = roomRoster(room);
+  return {
+    sessionId: room.sessionId,
+    gameKey: room.gameKey,
+    hostId: room.hostId,
+    gameState: room.state,
+    players,
+    // Teacher observers remain connected for their existing sync and voice
+    // behavior, but are intentionally invisible in the child-facing viewer
+    // roster. Only children who overflowed player capacity are shown.
+    spectators: Array.from(room.spectators.values()).filter((spectator) =>
+      room.childSpectatorIds.has(spectator.userId)
+    ),
+    roster,
+    missingPlayers: missingPlayers(room),
+    paused: room.paused,
+    idle: !room.chessAbsence && isRoomIdle(room),
+    chessReturnMs: room.chessAbsence && !room.paused
+      ? Math.max(0, room.chessAbsence.until - Date.now()) : undefined,
+    canResume: room.paused && !isRoomIdle(room),
+    rematchClosed: room.rematchClosed ?? null,
+    rematch: room.rematch
+      ? {
+          id: room.rematch.id,
+          deadline: room.rematch.deadline,
+          error: room.rematch.error,
+          requestedBy: room.rematch.requestedBy,
+          accepted: Array.from(room.rematch.accepted),
+          refused: Array.from(room.rematch.refused)
+        }
+      : null
+  };
+}
+
+function emitSnapshot(room: Room<unknown>) {
+  armChess(room);
+  io.to(`session:${room.sessionId}`).emit("ROOM_SNAPSHOT", roomSnapshot(room));
+}
+
+function connectedPayload(room: Room<unknown>) {
+  const players = connectedPlayers(room);
+  return {
+    connectedPlayerIds: players.map((p) => p.userId),
+    connectedPlayerNames: players.map((p) => p.displayName)
+  };
+}
+
+async function completeRoomRound(room: Room<unknown>, gameState: unknown, notify: () => void, stoppedBy?: string) {
+  if (!supabaseAdmin) {
+    notify();
+    return true;
+  }
+  const db = supabaseAdmin;
+  const { sessionId, round } = room;
+  const completion = {
+    supabase: db, sessionId, round, completionId: randomUUID(), stoppedBy,
+    gameState, endedAt: new Date().toISOString(),
+    ...(stoppedBy ? {} : connectedPayload(room))
+  };
+  let applied = false;
+  pendingCompletions.stage(sessionId, async () => {
+    applied = await persistTerminalGame(completion) === "applied";
+    if (!applied) return;
+    const live = getRoom(sessionId);
+    if (!live || (live === room && live.round === round)) notify();
+  });
+  await pendingCompletions.flush(sessionId);
+  return applied;
+}
+
+function armChess(room: Room<unknown>) {
+  scheduleChess(room, () => {
+    if (getRoom(room.sessionId) !== room) return;
+    if (!finishExpiredChess(room)) armChess(room);
+  });
+}
+
+function finishExpiredChess(room: Room<unknown>) {
+  const absent = room.chessAbsence;
+  const result = adjudicateChess(room);
+  if (!result) return false;
+  const { sessionId } = room;
+  if (absent) room.rematchClosed = { reason: "left", userId: absent.userId };
+  emitSnapshot(room);
+  logger.info({ sessionId, protocol: "socket", message: "Chess deadline reached",
+    context: { event: "CHESS_DEADLINE", reason: result.reason, interrupted: !!absent, ...result.timing } });
+  const completion = completeRoomRound(room, room.state, () => {
+    io.to(`session:${sessionId}`).emit("ROOM_EVENT", {
+      sessionId, kind: "GAME_ENDED", outcome: { kind: "won", winner: result.winner }
+    });
+    logger.info({ sessionId, protocol: "socket", message: "Chess deadline result committed",
+      context: { event: "CHESS_DEADLINE_COMMITTED", reason: result.reason } });
+  });
+  observeBackgroundTask(logger, completion, "CHESS_DEADLINE_SAVE_FAILED", { sessionId });
+  return true;
+}
+
 io.on("connection", (socket) => {
   const HOT_SOCKET_EVENTS = new Set(["LIVE_DELTA"]);
   const lastDrawingRejectionAt = new Map<string, number>();
@@ -597,44 +697,6 @@ io.on("connection", (socket) => {
 
   function isCurrentStaffObserver(): boolean {
     return isGameInspectorRole(socket.data.role) && socket.data.isSpectator === true;
-  }
-
-  function roomSnapshot(room: Room<unknown>) {
-    const players = connectedPlayers(room);
-    const roster = roomRoster(room);
-    return {
-      sessionId: room.sessionId,
-      gameKey: room.gameKey,
-      hostId: room.hostId,
-      gameState: room.state,
-      players,
-      // Teacher observers remain connected for their existing sync and voice
-      // behavior, but are intentionally invisible in the child-facing viewer
-      // roster. Only children who overflowed player capacity are shown.
-      spectators: Array.from(room.spectators.values()).filter((spectator) =>
-        room.childSpectatorIds.has(spectator.userId)
-      ),
-      roster,
-      missingPlayers: missingPlayers(room),
-      paused: room.paused,
-      idle: isRoomIdle(room),
-      canResume: room.paused && !isRoomIdle(room),
-      rematchClosed: room.rematchClosed ?? null,
-      rematch: room.rematch
-        ? {
-            id: room.rematch.id,
-            deadline: room.rematch.deadline,
-            error: room.rematch.error,
-            requestedBy: room.rematch.requestedBy,
-            accepted: Array.from(room.rematch.accepted),
-            refused: Array.from(room.rematch.refused)
-          }
-        : null
-    };
-  }
-
-  function emitSnapshot(room: Room<unknown>) {
-    io.to(`session:${room.sessionId}`).emit("ROOM_SNAPSHOT", roomSnapshot(room));
   }
 
   async function hasConcurrentPlayerSocket(sessionId: string) {
@@ -803,14 +865,6 @@ io.on("connection", (socket) => {
     return snapshot;
   }
 
-  function connectedPayload(room: Room<unknown>) {
-    const players = connectedPlayers(room);
-    return {
-      connectedPlayerIds: players.map((p) => p.userId),
-      connectedPlayerNames: players.map((p) => p.displayName)
-    };
-  }
-
   function resetForRematch(room: Room<unknown>, rematchPlayers = connectedPlayers(room)) {
     const orderedPlayers = playersForRematch(room, rematchPlayers);
     const seats = orderedPlayers.map((p) => ({
@@ -891,29 +945,6 @@ io.on("connection", (socket) => {
 
   const completedRoomError = { code: "SESSION_COMPLETED", message: "המשחק כבר הסתיים" };
   const savingResultError = { code: "SAVING_RESULT", message: "שומרים את התוצאה. אפשר לנסות שוב בעוד רגע" };
-
-  async function completeRoomRound(room: Room<unknown>, gameState: unknown, notify: () => void, stoppedBy?: string) {
-    if (!supabaseAdmin) {
-      notify();
-      return true;
-    }
-    const db = supabaseAdmin;
-    const { sessionId, round } = room;
-    const completion = {
-      supabase: db, sessionId, round, completionId: randomUUID(), stoppedBy,
-      gameState, endedAt: new Date().toISOString(),
-      ...(stoppedBy ? {} : connectedPayload(room))
-    };
-    let applied = false;
-    pendingCompletions.stage(sessionId, async () => {
-      applied = await persistTerminalGame(completion) === "applied";
-      if (!applied) return;
-      const live = getRoom(sessionId);
-      if (!live || (live === room && live.round === round)) notify();
-    });
-    await pendingCompletions.flush(sessionId);
-    return applied;
-  }
 
   function logChessClock(sessionId: string, transition: "manual_pause" | "auto_pause" | "resume", remainingMs?: number) {
     if (remainingMs === undefined) return;
@@ -1242,7 +1273,8 @@ io.on("connection", (socket) => {
           reply?.({ ok: false, error: savingResultError });
           return;
         }
-        if (sess.status === "completed") {
+        if (sess.status === "completed" || (existingRoom?.gameKey === "chess" &&
+            (finishExpiredChess(existingRoom) || existingRoom.module.isTerminal(existingRoom.state)))) {
           reply?.({
             ok: false,
             error: {
@@ -1295,6 +1327,7 @@ io.on("connection", (socket) => {
           spectateAck?.({ ok: true, spectator: true });
           return;
         }
+        const returning = room.chessAbsence?.userId === userId ? room.chessAbsence : undefined;
         const wasActiveBeforeJoin = room.hasBeenActive;
         const playerCountBeforeJoin = room.players.size;
         const alreadySeated = room.players.has(userId);
@@ -1348,6 +1381,11 @@ io.on("connection", (socket) => {
           reply?.({ ok: false, error: assigned.error });
           return;
         }
+        const returnTiming = returning && chessTiming(room, userId);
+        if (returning) {
+          room.chessAbsence = undefined;
+          armChess(room);
+        }
         if (room.paused && classroomRoomCode) {
           await resumeRoom(room);
         }
@@ -1368,6 +1406,10 @@ io.on("connection", (socket) => {
           if (!alreadySeated) {
             removePlayerFromRoom(sessionId, userId);
             room.hostId = previousHostId;
+            if (returning && !room.module.isTerminal(room.state)) {
+              room.chessAbsence = returning;
+              armChess(room);
+            }
             if (!alreadyRostered) room.roster = room.roster.filter((player) => player.userId !== userId);
           }
           if (!wasActiveBeforeJoin) {
@@ -1381,6 +1423,8 @@ io.on("connection", (socket) => {
           reply?.({ ok: false, error: { code: conflict ? "PLAYER_IN_ANOTHER_GAME" : "PERSIST_FAILED", message: conflict ? "יש לצאת מהמשחק הנוכחי לפני הכניסה למשחק אחר" : "לא ניתן להצטרף כרגע. אפשר לנסות שוב" } });
           return;
         }
+        if (returning) logger.info({ sessionId, protocol: "socket", message: "Chess player returned",
+          context: { event: "CHESS_RETURNED", ...returnTiming } });
         if (room.paused && missingPlayers(room).length === 0 && !(await resumeRoom(room))) {
           await leaveRoom(sessionId);
           reply?.({ ok: false, error: completedRoomError });
@@ -1953,10 +1997,18 @@ io.on("connection", (socket) => {
           return;
         }
       }
+      if (room.gameKey === "chess" && (finishExpiredChess(room) || room.module.isTerminal(room.state))) {
+        reply?.({ ok: false, error: completedRoomError });
+        return;
+      }
       const res = applyIntent(room, userId, payload.intent);
       if (!res.ok) {
         reply?.({ ok: false, error: res.error });
         return;
+      }
+      if (res.outcome && room.chessAbsence) {
+        room.rematchClosed = { reason: "left", userId: room.chessAbsence.userId };
+        room.chessAbsence = undefined;
       }
       const skipSnapshot = shouldSkipFullSnapshot(room.gameKey, payload.intent);
       if (!skipSnapshot) {
@@ -2009,6 +2061,10 @@ io.on("connection", (socket) => {
         });
         return;
       }
+      if (room.gameKey === "chess" && (finishExpiredChess(room) || room.module.isTerminal(room.state))) {
+        reply?.({ ok: false, error: completedRoomError });
+        return;
+      }
       const guard = canStopGame(room, userId);
       if (!guard.ok) {
         reply?.({ ok: false, error: guard.error });
@@ -2025,6 +2081,7 @@ io.on("connection", (socket) => {
         return;
       }
       room.paused = true;
+      armChess(room);
       try {
         if (!(await completeRoomRound(room, room.state, notifyStopped, userId))) {
           reply?.({ ok: false, error: completedRoomError });
@@ -2063,6 +2120,10 @@ io.on("connection", (socket) => {
         });
         return;
       }
+      if (room.gameKey === "chess" && (finishExpiredChess(room) || room.module.isTerminal(room.state))) {
+        reply?.({ ok: false, error: completedRoomError });
+        return;
+      }
       const guard = canStopGame(room, userId);
       if (!guard.ok) {
         reply?.({ ok: false, error: guard.error });
@@ -2073,6 +2134,7 @@ io.on("connection", (socket) => {
       const remainingMs = freezeChessClock(room);
       const previousRematch = room.rematch;
       room.paused = true;
+      armChess(room);
       room.rematch = undefined;
       try {
         if (supabaseAdmin) {
@@ -2088,6 +2150,7 @@ io.on("connection", (socket) => {
         // the caller is about to receive a failed acknowledgement.
         if (room.gameKey === "chess") room.state = beforePause;
         room.paused = wasPaused;
+        armChess(room);
         room.rematch = previousRematch;
         logger.error({
           correlationId: socket.data.correlationId,
@@ -2104,6 +2167,7 @@ io.on("connection", (socket) => {
         });
         return;
       }
+      room.chessAbsence = undefined;
       logChessClock(sessionId, "manual_pause", remainingMs);
       io.to(`session:${sessionId}`).emit("ROOM_EVENT", {
         sessionId,
@@ -2400,11 +2464,11 @@ io.on("connection", (socket) => {
     }
   );
 
-  function handleLeave(sessionId: string) {
-    return roomMembership.run(sessionId, () => leaveRoom(sessionId));
+  function handleLeave(sessionId: string, departure: ChessDeparture = "explicit") {
+    return roomMembership.run(sessionId, () => leaveRoom(sessionId, departure));
   }
 
-  async function leaveRoom(sessionId: string) {
+  async function leaveRoom(sessionId: string, departure: ChessDeparture = "unknown") {
     if (!userId || socket.data.sessionId !== sessionId) return;
     const awarenessClientIds = [
       ...(socket.data.canonicalDrawingAwarenessClientIds ?? [])
@@ -2467,6 +2531,7 @@ io.on("connection", (socket) => {
       return;
     }
     const before = getRoom(sessionId);
+    if (before) finishExpiredChess(before);
     const classroomHostId = before && preservesHostOnDisconnect(before)
       ? before.hostId
       : undefined;
@@ -2482,7 +2547,14 @@ io.on("connection", (socket) => {
       if (before.rematch) before.rematch.refused.add(userId);
       else before.rematchClosed = { reason: 'left', userId };
     }
-    const result = removePlayerFromRoom(sessionId, userId);
+    const priorAbsence = before?.chessAbsence;
+    const departureTiming = before && chessTiming(before, userId);
+    const result = removePlayerFromRoom(sessionId, userId, departure !== "server", departure);
+    if (departureTiming && !before?.chessAbsence) {
+      logger.info({ sessionId, protocol: "socket", message: "Timed chess player left without reservation",
+        context: { event: "CHESS_DEPARTURE", departure, ...departureTiming,
+          ...(priorAbsence && { priorAbsenceMs: Math.max(0, Date.now() - (priorAbsence.until - CHESS_RETURN_MS)) }) } });
+    }
     const afterLeave = getRoom(sessionId);
     if (afterLeave && before?.module.isTerminal(before.state)) { await settleRematch(afterLeave); emitSnapshot(afterLeave); }
     if (classroomHostId) {
@@ -2502,11 +2574,17 @@ io.on("connection", (socket) => {
     }
     const room = getRoom(sessionId);
     const classroomOwnedBoard = (before ?? room)?.drawingContext?.boardMode === "classroom";
-    const shouldPause = before && !before.paused && before.hasBeenActive &&
+    if (before?.chessAbsence?.userId === userId) {
+      logger.info({ sessionId, protocol: "socket", message: "Chess return window opened",
+        context: { event: "CHESS_RETURN_PENDING", departure, ...departureTiming } });
+      emitSnapshot(before);
+    }
+    const shouldPause = before && !before.chessAbsence && !before.paused && before.hasBeenActive &&
       !before.module.isTerminal(before.state) && before.players.size < before.minPlayers;
     if (before && shouldPause) {
       logChessClock(sessionId, "auto_pause", freezeChessClock(before));
       before.paused = true;
+      armChess(before);
       before.rematch = undefined;
     }
     if (supabaseAdmin && !classroomOwnedBoard) {
@@ -2578,7 +2656,7 @@ io.on("connection", (socket) => {
     }
   );
 
-  socket.on("disconnect", () => {
+  socket.on("disconnect", (reason) => {
     const pendingSync = socket.data.canonicalDrawingSync;
     if (pendingSync && !pendingSync.acknowledged) {
       const pendingRoom = getRoom(pendingSync.sessionId);
@@ -2607,7 +2685,8 @@ io.on("connection", (socket) => {
     }
     const sessionId = socket.data.sessionId as string | undefined;
     if (sessionId && userId) {
-      observeBackgroundTask(logger, handleLeave(sessionId), "SOCKET_DISCONNECT_LEAVE_FAILED", { sessionId });
+      // School access revocations and server shutdowns are forced departures.
+      observeBackgroundTask(logger, handleLeave(sessionId, chessDeparture(reason)), "SOCKET_DISCONNECT_LEAVE_FAILED", { sessionId });
     }
   });
 });

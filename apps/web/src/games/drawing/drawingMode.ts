@@ -28,6 +28,7 @@ export interface CanonicalDrawingInbound {
 export interface CanonicalDrawingMode {
   kind: "canonical";
   defaultTextAlign?: "left" | "center" | "right";
+  onInteraction?: (editable: boolean, missingSync: boolean) => void;
   initialSync: { update: string; token: string } | null;
   initialViewport?: DrawingViewport | null;
   viewportRole: DrawingViewportRole;

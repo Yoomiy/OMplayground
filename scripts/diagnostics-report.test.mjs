@@ -250,3 +250,40 @@ test("separates board readmission from Rocket and Wobble recovery", () => {
   assert.match(report(rows), /Board reconnects/);
   assert.match(humanReport(rows), /Rocket reconnects/);
 });
+
+test("counts authoritative timed chess outcomes separately from interruptions and client events", () => {
+  const rows = ["CHESS_RETURN_PENDING", "CHESS_RETURNED", "CHESS_DEADLINE",
+    "CHESS_DEADLINE_SAVE_FAILED", "CHESS_DEADLINE_COMMITTED"].map(event => ({
+    service: "game-server", context: { event, reason: "abandonment" }
+  }));
+  assert.deepEqual(summary([...rows, event("a", "CHESS_RETURNED")]).chess, {
+    CHESS_RETURN_PENDING: 1, CHESS_RETURNED: 1, "CHESS_DEADLINE.abandonment": 1,
+    CHESS_DEADLINE_SAVE_FAILED: 1, "CHESS_DEADLINE_COMMITTED.abandonment": 1
+  });
+  assert.match(humanReport(rows), /Timed chess/);
+  assert.match(report(rows), /Timed chess/);
+});
+
+test("separates later retries, unlocked editing, and actual mic restoration", () => {
+  const rows = [
+    event("a", "BOARD_RECONNECT", { outcome: "recovered", retryAttempt: 4 }),
+    event("a", "BOARD_RECONNECT", { outcome: "failed", retryAttempt: 6 }),
+    event("b", "DRAWING_INTERACTION", { outcome: "restored", lockedMs: 4020 }),
+    event("b", "DRAWING_INTERACTION", { outcome: "exited", lockedMs: 12000 }),
+    event("c", "GAME_VOICE", { mode: "room", outcome: "recovered", recoveryPath: "freshToken",
+      reconnectMs: 3300, admissionAttempts: 2, micRestore: "pending" }),
+    event("c", "GAME_VOICE", { mode: "room", outcome: "micRestore", micRestore: "restored" }),
+    { service: "game-server", context: { event: "CHESS_RETURN_PENDING", playerTurn: true, departure: "transport" } },
+    { service: "game-server", context: { event: "CHESS_RETURNED", disconnectedMs: 7000 } },
+  ];
+  const data = summary(rows);
+  assert.deepEqual(data.boardReconnects, { recovered: 1, failed: 1, attempt4: 1, afterTwoRetries: 1 });
+  assert.deepEqual(data.drawingInteraction, { restored: 1, exited: 1, maxRestoredMs: 4020 });
+  assert.deepEqual(data.gameVoice, { "room.recovered": 1, "room.recovered.freshToken": 1,
+    maxRecoveryMs: 3300, multipleAdmissions: 1, "mic.pending": 1, "mic.restored": 1 });
+  assert.equal(data.chess.maxReturnMs, 7000);
+  assert.equal(data.chess["departure.transport"], 1);
+  assert.equal(data.chess.onTurn, 1);
+  assert.match(humanReport(rows), /afterTwoRetries 1/);
+  assert.match(report(rows), /Drawing interaction/);
+});

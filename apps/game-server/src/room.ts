@@ -1,3 +1,4 @@
+import { CHESS_RETURN_MS, timedChess, type ChessDeparture } from "./chessDeadlines";
 import type {
   AnyGameModule,
   GameModule,
@@ -54,6 +55,7 @@ export interface Room<State = unknown> {
    */
   hasBeenActive: boolean;
   paused: boolean;
+  chessAbsence?: { userId: string; seat: "w" | "b"; until: number; departure: ChessDeparture };
   peakPlayerCount: number;
   rematchClosed?: { reason: string; userId?: string };
   rematch?: {
@@ -233,13 +235,22 @@ export function playersForRematch<S>(
  */
 export function removePlayerFromRoom(
   sessionId: string,
-  userId: string
+  userId: string,
+  allowChessReturn = false,
+  departure: ChessDeparture = "unknown"
 ): RemovePlayerResult {
   const r = rooms.get(sessionId);
   if (!r) return { roomEmpty: true, roomDeleted: true };
   const wasHost = r.hostId === userId;
+  const seat = allowChessReturn && r.players.size === 2 && r.players.has(userId)
+    ? timedChess(r)?.seats?.[userId] : undefined;
   r.players.delete(userId);
+  if (seat) {
+    r.chessAbsence = { userId, seat, departure, until: Date.now() + CHESS_RETURN_MS };
+    return { roomEmpty: false, roomDeleted: false };
+  }
   if (r.players.size === 0) {
+    r.chessAbsence = undefined;
     const roomDeleted = r.spectators.size === 0;
     if (roomDeleted) {
       rooms.delete(sessionId);
@@ -300,7 +311,7 @@ export function assignPlayer<S>(
   if (room.players.has(userId)) {
     return { player: room.players.get(userId)! };
   }
-  if (room.players.size >= room.module.maxPlayers) {
+  if ((room.chessAbsence && room.chessAbsence.userId !== userId) || room.players.size >= room.module.maxPlayers) {
     return {
       error: { code: "ROOM_FULL", message: "Session is full" }
     };
@@ -407,6 +418,9 @@ export function applyIntent<S>(
     };
   }
 
+  if (room.chessAbsence && isChessSetTimeControlIntent(intent)) {
+    return { ok: false, error: { code: "GAME_STARTED", message: "יש להמתין לחזרת היריב לפני שינוי בקרת הזמן" } };
+  }
   if (room.gameKey === "chess" && isChessSetTimeControlIntent(intent) && userId !== room.hostId) {
     return {
       ok: false,
