@@ -34,6 +34,17 @@ Boundary telemetry records `context.scope` plus the current route and component 
 
 A failed check, unchanged entry, declined prompt or unavailable storage leaves the original error with the caller. The check covers [solo module imports](solo-game-integration.md) but does not recover arbitrary iframe or engine files. Keep pending saves in the mounted session during authentication recovery. Reloading can discard queued work.
 
+The kid home page also checks the same HTML when it becomes visible after
+at least 30 minutes hidden, provided the browser is online on return. There is no timer or startup check. If a
+different entry is available, a dismissible banner offers a manual reload.
+Leaving home discards pending results. Dismissal suppresses the same release
+for the lifetime of this document and leaves import failure recovery available.
+
+Wobble allows 20 seconds for initial room state and a single 90-second
+deadline per disconnection after first state. Repeated socket closes do not
+reset the deadline. Per-request timeouts and terminal errors still apply.
+The server continues the race during a disconnection.
+
 ## Focused verification
 
 Choose checks for the behavior changed. Documentation, labels and minor layout

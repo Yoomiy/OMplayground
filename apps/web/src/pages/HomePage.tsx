@@ -1,3 +1,4 @@
+import { HomeUpdateNotice } from "@/components/HomeUpdateNotice";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Play, RotateCcw, Search } from "lucide-react";
@@ -268,6 +269,7 @@ export function HomePage() {
       subtitle="בחרו משחק ותתחילו לשחק!"
       contentClassName="relative flex flex-col gap-5"
     >
+      <HomeUpdateNotice />
       {/* Loading overlay */}
       {adminLoading || !profile ? (
         <div className="absolute inset-0 z-50 flex items-center justify-center rounded-2xl bg-slate-950/40 dark:bg-black/50 backdrop-blur-sm">

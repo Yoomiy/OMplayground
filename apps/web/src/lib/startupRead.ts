@@ -2,7 +2,7 @@ import { serverClock } from "./serverClock";
 import { supabase } from "./supabase";
 import { reportTelemetry } from "@/utils/telemetry";
 
-type Operation = "profile" | "admin" | "access";
+type Operation = "profile" | "admin" | "access" | "invitations";
 type Result = { error?: { code?: string; message?: string } | null };
 
 // Only idempotent startup reads. PostgREST has already rejected the request,

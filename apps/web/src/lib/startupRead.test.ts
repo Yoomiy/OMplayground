@@ -51,14 +51,14 @@ it("recovers concurrent startup reads after a late sample with one SDK refresh",
     } },
   });
   getSession.mockImplementation(() => client.auth.getSession());
-  const reads = (["access", "profile", "admin"] as const).map(op =>
+  const reads = (["access", "profile", "admin", "invitations"] as const).map(op =>
     startupRead("kid", op, () => client.rpc("fixture")));
-  await vi.waitFor(() => expect(failures).toBe(3));
+  await vi.waitFor(() => expect(failures).toBe(4));
   expect(refreshes).toBe(0);
   serverClock.observe(now * 1000, performance.now());
-  expect((await Promise.all(reads)).map(r => r.status)).toEqual([200, 200, 200]);
+  expect((await Promise.all(reads)).map(r => r.status)).toEqual([200, 200, 200, 200]);
   expect(refreshes).toBe(1);
-  expect(report).toHaveBeenCalledTimes(3);
+  expect(report).toHaveBeenCalledTimes(4);
   stop();
 });
 

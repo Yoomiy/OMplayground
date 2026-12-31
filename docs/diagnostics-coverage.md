@@ -51,6 +51,10 @@ Use the following rules for the first post-rollout comparison. Choose comparable
    when the attempt has no explicit result. Check CANNOT_START separately
    against countdown, next round and race events for the same session. A
    rejection after readiness does not establish that a race failed to start.
+   In `wobbleReconnects`, count interrupted, recovered and failed connection
+   events separately. `after20s` is the subset of recovered events with
+   `reconnectMs` at least 20,000. Match attempt IDs to investigate individual
+   outages. A recovered connection does not establish race participation.
 2. **Solo games.** Count distinct `SOLO_STARTUP_STARTED` attempts by game and mode. Match outcomes by attempt ID. A delay can precede success. Exclude resume-choice time from download latency.
    For boards, match `BOARD_STARTUP_STARTED` to rendered, load failure or exit. Compare `admittedMs` and `renderedMs` from the same start. Either milestone can arrive first.
 3. **Other flows.** Count distinct affected accounts when identified and report anonymous events separately. Compare operation errors with matching server outcomes where possible. Keep social refresh errors separate from user actions, token issuance separate from admission, and persistence separate from render or playback.
@@ -93,7 +97,7 @@ can overlap auth without delaying it. SDK token refresh can still hold the lock.
   one token after two successful refresh events for the same user within ten
   seconds with an apparently fast clock and no sample. Tabs can observe the
   same refresh. Compare refresh volume in Supabase logs.
-- `AUTH_STARTUP_READ` covers profile, admin and access reads rejected with
+- `AUTH_STARTUP_READ` covers profile, admin, invitation list and access reads rejected with
   PGRST303 JWT expired. Only these reads can wait for an existing sample outside
   auth. Outcomes are `noClock` (no sample), `noSession` (missing, changed or
   failed session), `failed` (exception or repeat failure), and `recovered`
@@ -150,3 +154,12 @@ Check deployment revisions, date boundaries and export limits first. Split cappe
 Recovery rows only appear when the browser reported a recovery episode. A missing row cannot establish reliability. Inspect server logs separately to check admission and investigate anomalies. Defer extra success logging on high-volume social operations, durable client queues and a dashboard until the evidence warrants them.
 
 Update the table when instrumentation changes. Verify fields through ingestion and record production observations separately from the code contract.
+
+
+## Home update checks
+
+Filter browser telemetry for `HOME_UPDATE`. The report's `updates` counts
+current builds, failed checks, offers, dismissals and accepted reloads.
+Acceptance records intent. Use the next app asset to verify a completed
+update. Navigation, offline returns, prior dismissal and telemetry loss
+can leave checks unobserved. These events never extend kid play time.

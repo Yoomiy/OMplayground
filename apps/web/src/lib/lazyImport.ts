@@ -2,21 +2,26 @@ import { appAsset, appEntryAsset, chunkFailure } from "@/utils/appAsset";
 
 let checkingBuild: Promise<void> | undefined;
 
-async function offerUpdatedBuild(signal?: AbortSignal) {
+export async function findUpdatedBuild() {
   const current = appEntryAsset();
-  if (!current) return;
-  const route = window.location.href;
+  if (!current) throw new Error("Missing app entry");
   const response = await fetch("/", {
     cache: "no-store",
     redirect: "error",
     signal: AbortSignal.timeout(4000),
   });
-  if (!response.ok || !response.headers.get("content-type")?.includes("text/html")) return;
+  if (!response.ok || !response.headers.get("content-type")?.includes("text/html")) throw new Error("Invalid app document");
   const page = new DOMParser().parseFromString(await response.text(), "text/html");
   const src = page.querySelector('script[type="module"][src]')?.getAttribute("src");
-  if (!src?.startsWith("/assets/")) return;
-  const next = appAsset(src);
-  if (signal?.aborted || !next || next === current || route !== window.location.href) return;
+  const next = src?.startsWith("/assets/") && appAsset(src);
+  if (!next) throw new Error("Invalid app entry");
+  return next !== current ? next : undefined;
+}
+
+async function offerUpdatedBuild(signal?: AbortSignal) {
+  const route = window.location.href;
+  const next = await findUpdatedBuild();
+  if (signal?.aborted || !next || route !== window.location.href) return;
 
   // A stale tab can still contain unsaved work. Only reload with consent,
   // and only if we can persist a loop guard across the reload.

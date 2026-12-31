@@ -91,7 +91,7 @@ export function useWobbleSession(sessionId: string, backHref: string) {
     let inFlight = false;
     let started = false;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
-    let reconnectBegan = 0;
+    let reconnecting = false;
     let terminal = false;
     let viewReceived = false;
     setAdmitted(false);
@@ -129,7 +129,7 @@ export function useWobbleSession(sessionId: string, backHref: string) {
     const finish = (code: string) => {
       terminal = true;
       setTerminalError(true);
-      reconnectBegan = 0;
+      reconnecting = false;
       clearTimeout(retryTimer);
       abort.abort();
       setView((previous) =>
@@ -170,7 +170,7 @@ export function useWobbleSession(sessionId: string, backHref: string) {
       if (cancelled || inFlight || terminal) return;
       inFlight = true;
       try {
-        if (reconnectBegan) {
+        if (reconnecting) {
           const config = await startup.request("/api/wobble/config", { cache: "no-store" });
           if (!config.ok) throw new EmbeddedGameError("SERVICE_UNAVAILABLE", config.status);
           const settings = await config.json();
@@ -206,7 +206,7 @@ export function useWobbleSession(sessionId: string, backHref: string) {
           result.ticket.length > 2048
         )
           throw new Error("BAD_LAUNCH");
-        setStatus(reconnectBegan ? "מתחבר מחדש…" : "מצטרף לחדר…");
+        setStatus(reconnecting ? "מתחבר מחדש…" : "מצטרף לחדר…");
         post({ kind: "launch", sessionId, ticket: result.ticket });
       } catch (err) {
         if (cancelled || terminal) return;
@@ -223,8 +223,7 @@ export function useWobbleSession(sessionId: string, backHref: string) {
           return;
         }
         if (
-          reconnectBegan &&
-          performance.now() - reconnectBegan < 90_000 &&
+          reconnecting &&
           [
             "CONNECTION_FAILED",
             "SESSION_RECOVERING",
@@ -234,6 +233,7 @@ export function useWobbleSession(sessionId: string, backHref: string) {
             "fetch failed",
           ].includes(code)
         ) {
+          clearTimeout(retryTimer);
           retryTimer = setTimeout(() => void launch(), 1500);
         } else startup.fail(err);
       } finally {
@@ -269,8 +269,9 @@ export function useWobbleSession(sessionId: string, backHref: string) {
       }
       if (message.kind === "state" && isWobbleView(message.state, sessionId)) {
         viewReceived = true;
+        clearTimeout(retryTimer);
         startup.live();
-        reconnectBegan = 0;
+        reconnecting = false;
         setError(null);
         setAdmitted(true);
         setView(message.state);
@@ -306,7 +307,8 @@ export function useWobbleSession(sessionId: string, backHref: string) {
       }
       if (message.kind === "disconnected" && !terminal) {
         setAdmitted(false);
-        reconnectBegan ||= performance.now();
+        reconnecting = true;
+        clearTimeout(retryTimer);
         startup.joining();
         setStatus("החיבור נקטע. מתחבר מחדש…");
         retryTimer = setTimeout(() => void launch(), 1000);

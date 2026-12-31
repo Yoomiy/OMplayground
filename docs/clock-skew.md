@@ -84,7 +84,7 @@ the matching access token. It never rejects a refresh or changes storage.
 Events before listener registration, widely spaced refreshes and traffic in
 other tabs make this a heuristic, not a hard cap.
 
-If PostgREST rejects the profile, admin or access read with JWT expired,
+If PostgREST rejects the profile, admin, invitation list or access read with JWT expired,
 the caller can wait for the existing background check outside the auth lock.
 It asks the SDK for the current session and retries once for the same user.
 No sample means normal error handling. Never use this helper for writes.

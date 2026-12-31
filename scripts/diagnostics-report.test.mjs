@@ -213,3 +213,17 @@ test("legacy Wobble denials close missing outcomes without overwriting readiness
     assert.equal(first(rows).unresolved, 0);
   }
 });
+
+test("reports home update decisions and long Wobble reconnects separately from launches", () => {
+  const rows = [
+    event("a", "HOME_UPDATE", { outcome: "offered" }),
+    event("b", "HOME_UPDATE", { outcome: "dismissed" }),
+    { ...frame("c", "ready", 1), message: "Embedded game connection recovered",
+      context: { game: "wobble", appArea: "embedded-game", reconnectMs: 35000 } },
+  ];
+  assert.deepEqual(summary(rows).updates, { offered: 1, dismissed: 1 });
+  assert.deepEqual(summary(rows).wobbleReconnects, { recovered: 1, after20s: 1 });
+  assert.match(report(rows), /Home updates/);
+  assert.match(humanReport(rows), /after20s 1/);
+  assert.equal(summary(rows).outcomes.length, 0);
+});

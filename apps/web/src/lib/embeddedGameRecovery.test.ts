@@ -3,12 +3,12 @@ vi.mock("@/utils/telemetry", () => ({ reportTelemetry: vi.fn() }));
 import { reportTelemetry } from "@/utils/telemetry";
 import { createEmbeddedRecovery } from "./embeddedGameRecovery";
 
-function fixture(attemptId = "attempt-one") {
+function fixture(attemptId = "attempt-one", game: "rocket" | "wobble" = "rocket") {
   const onFailure = vi.fn(),
     onStage = vi.fn(),
     abort = new AbortController();
   const recovery = createEmbeddedRecovery({
-    game: "rocket",
+    game,
     origin: "https://rocket.example",
     sessionId: "room",
     attemptId,
@@ -143,4 +143,32 @@ it("records an unfinished attempt once with its last milestones", () => {
   expect(vi.mocked(reportTelemetry).mock.calls.at(-1)?.[0].context).toMatchObject({
     code: "STARTUP_EXITED", startupMs: { mounted: expect.any(Number) },
   });
+});
+
+it("allows Wobble recovery after 35 seconds and cancels the old watchdog", () => {
+  vi.useFakeTimers();
+  const { recovery, onFailure } = fixture("race", "wobble");
+  recovery.joining();
+  recovery.live();
+  recovery.joining();
+  vi.advanceTimersByTime(35000);
+  recovery.live();
+  vi.advanceTimersByTime(90000);
+  expect(onFailure).not.toHaveBeenCalled();
+  expect(reportTelemetry).toHaveBeenCalledWith(expect.objectContaining({
+    message: "Embedded game connection recovered",
+    context: expect.objectContaining({ reconnectMs: 35000 }),
+  }), "game-server");
+});
+
+it.each([false, true])("bounds repeated Wobble disconnects after live=%s", (live) => {
+  vi.useFakeTimers();
+  const { recovery, onFailure } = fixture("race", "wobble");
+  if (live) recovery.live();
+  recovery.joining();
+  vi.advanceTimersByTime(live ? 89000 : 19000);
+  recovery.joining();
+  expect(onFailure).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1000);
+  expect(onFailure).toHaveBeenCalledWith("GAME_JOIN_TIMEOUT");
 });

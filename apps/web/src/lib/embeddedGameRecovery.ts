@@ -35,6 +35,7 @@ export function createEmbeddedRecovery(options: {
   let exited = false;
   let failed = false;
   let settled = false;
+  let interruptedAt: number | undefined;
   let responseId: string | undefined;
   const began = performance.now();
   const appAsset = appEntryAsset();
@@ -83,6 +84,7 @@ export function createEmbeddedRecovery(options: {
           ...(frameOrigin ? { frameOrigin } : {}),
           ...(gameRelease ? { gameRelease } : {}),
           ...(!settled && (code || stage === "live") ? { startupMs: { ...milestones } } : {}),
+          ...(interruptedAt !== undefined ? { reconnectMs: Math.round(performance.now() - interruptedAt) } : {}),
           elapsedMs: Math.round(performance.now() - began),
           ...(code ? { code } : {}),
           ...(status ? { httpStatus: status } : {}),
@@ -169,9 +171,15 @@ export function createEmbeddedRecovery(options: {
     },
     request,
     joining() {
-      if (stage === "live") record("game_interrupted", identity);
+      // One deadline per Wobble outage. Repeated socket closes must not
+      // extend it or reset the initial entry timeout.
+      if (options.game === "wobble" && stage === "join") return;
+      if (stage === "live") {
+        interruptedAt = performance.now();
+        record("game_interrupted", identity);
+      }
       if (stage === "live") emit("warn", "Embedded game connection interrupted", "CONNECTION_LOST");
-      watch("join");
+      watch("join", settled && options.game === "wobble" ? 90_000 : 20_000);
     },
     live() {
       if (options.signal.aborted || failed) return;
@@ -186,6 +194,7 @@ export function createEmbeddedRecovery(options: {
           "info",
           recovering ? "Embedded game connection recovered" : "Embedded game startup ready",
         );
+      interruptedAt = undefined;
       settled = true;
     },
     fail,

@@ -41,6 +41,7 @@ function classify({ message, context: c }) {
 }
 
 export function analyze(rows) {
+  const updates = {}, wobbleReconnects = {};
   const clock = {
     discontinuities: 0, guards: 0, startupReads: {},
     health: {}, maxHealthMs: 0, waits: 0, maxWaitMs: 0,
@@ -84,6 +85,18 @@ export function analyze(rows) {
       if (ms(row.delivery?.[name])) stats[name] += row.delivery[name];
     if (Math.abs(row.deliveryDelayMs) > 30000) stats.skewOrLate++;
     const c = row.context;
+    if (c?.event === "HOME_UPDATE" &&
+        ["current", "failed", "offered", "dismissed", "accepted"].includes(c.outcome))
+      updates[c.outcome] = (updates[c.outcome] ?? 0) + 1;
+    if (c?.appArea === "embedded-game" && c.game === "wobble") {
+      const match = /^Embedded game connection (interrupted|recovered|failed)$/.exec(row.message);
+      if (match) {
+        const status = match[1];
+        wobbleReconnects[status] = (wobbleReconnects[status] ?? 0) + 1;
+        if (status === "recovered" && ms(c.reconnectMs) && c.reconnectMs >= 20000)
+          wobbleReconnects.after20s = (wobbleReconnects.after20s ?? 0) + 1;
+      }
+    }
     if (c?.event === "CLOCK_HEALTH_RESULT") {
       const outcome = ["ok", "superseded", "timeout", "network", "http", "invalidJson",
         "invalidSample", "aborted"].includes(c.outcome) ? c.outcome : "unknown";
@@ -247,7 +260,7 @@ export function analyze(rows) {
       }
     }
   }
-  return { groups, services, builds, imports, slow, orphans, unlinkedBackups, clock };
+  return { groups, services, builds, imports, slow, orphans, unlinkedBackups, clock, updates, wobbleReconnects };
 }
 
 function percentile(values, p) {
@@ -259,6 +272,15 @@ function percentile(values, p) {
         (sorted[Math.floor(midpoint)] + sorted[Math.ceil(midpoint)]) / 2,
       )
     : sorted[Math.ceil(sorted.length * p) - 1];
+}
+
+function backgroundLines({ clock, updates, wobbleReconnects }) {
+  const lines = clockLines(clock);
+  for (const [title, counts] of [["Home updates", updates], ["Wobble reconnects", wobbleReconnects]]) {
+    const entries = Object.entries(counts);
+    if (entries.length) lines.push(title + " · " + entries.map(([k, n]) => k + " " + n).join(", "));
+  }
+  return lines;
 }
 
 function clockLines(clock) {
@@ -278,7 +300,7 @@ function clockLines(clock) {
 }
 
 export function report(rows) {
-  const { groups, services, builds, imports, slow, orphans, unlinkedBackups, clock } =
+  const { groups, services, builds, imports, slow, orphans, unlinkedBackups, clock, updates, wobbleReconnects } =
     analyze(rows);
   const times = rows
     .map((r) => Date.parse(r.timestamp))
@@ -326,7 +348,7 @@ export function report(rows) {
     "",
     "Completion means first state, solo milestone, board commit with admission, or successful recovery. Solo timing excludes the gap between save lookup and module start. P95 requires 20 samples.",
     "",
-    ...clockLines(clock).map(text => "- " + text + "\n"),
+    ...backgroundLines({ clock, updates, wobbleReconnects }).map(text => "- " + text + "\n"),
     "## Delivery",
     "",
     "| Destination | Service rows | Browser events | Duplicates removed | Missing IDs | Anonymous events | Send failures | Of which 429 | Dropped | Absolute delay over 30s | Peer samples accepted | Peer fallbacks | Direct after peer |",
@@ -364,7 +386,7 @@ export function report(rows) {
 
 // Keep raw account sets, samples and log messages out of all output formats.
 export function summary(rows) {
-  const { groups, services, builds, imports, slow, orphans, unlinkedBackups, clock } =
+  const { groups, services, builds, imports, slow, orphans, unlinkedBackups, clock, updates, wobbleReconnects } =
     analyze(rows);
   const times = rows
     .map((r) => Date.parse(r.timestamp))
@@ -398,7 +420,7 @@ export function summary(rows) {
     outcomes,
     orphans,
     unlinkedBackups,
-    clock,
+    clock, updates, wobbleReconnects,
     services: Object.fromEntries(services),
     builds: Array.from(builds, ([build, events]) => ({
       build,
@@ -563,7 +585,7 @@ export function humanReport(rows, { width = 88, color = false } = {}) {
       }
     }
   }
-  for (const text of clockLines(data.clock)) line(text);
+  for (const text of backgroundLines(data)) line(text);
   heading("Telemetry delivery");
   if (!Object.keys(data.services).length) line("No service records.");
   for (const [service, s] of Object.entries(data.services)) {

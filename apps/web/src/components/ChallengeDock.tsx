@@ -1,3 +1,4 @@
+import { startupRead } from "@/lib/startupRead";
 import { sharedNow } from "@/lib/serverClock";
 import { createRecoveryTracker } from "@/utils/flowDiagnostics";
 import { createRealtimeRefresh, legacyPolling } from "@/lib/realtimeRefresh";
@@ -319,7 +320,7 @@ export function ChallengeDock() {
       try {
         const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10000)]);
         const snapshot = !rollback
-          ? await supabase.rpc("playground_invitation_snapshot").abortSignal(signal)
+          ? await startupRead(user.id, "invitations", () => supabase.rpc("playground_invitation_snapshot").abortSignal(signal))
           : null;
         if (generation.current !== epoch || mutationVersion.current !== version) return false;
         const legacy = !snapshot || (snapshot.error && backendUnavailable(snapshot.error));
@@ -330,7 +331,7 @@ export function ChallengeDock() {
         if (legacy && legacyTimer === undefined)
           legacyTimer = window.setInterval(() => void refresh(), 5000);
         const { data, error } = legacy
-          ? await supabase.rpc("list_game_challenges").abortSignal(signal)
+          ? await startupRead(user.id, "invitations", () => supabase.rpc("list_game_challenges").abortSignal(signal))
           : { data: snapshot.data?.invitations, error: snapshot.error };
         if (generation.current !== epoch || mutationVersion.current !== version) return;
         if (error) {
