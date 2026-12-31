@@ -2158,7 +2158,6 @@ export async function mountVoxel(
         socket?.readyState !== WebSocket.OPEN ||
         hud.lifecycle === 'ended' ||
         hud.lifecycle === 'recovering' ||
-        document.visibilityState !== 'visible' ||
         performance.now() - lastReceived > 3000
       )
         return null;

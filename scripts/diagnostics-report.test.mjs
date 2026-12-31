@@ -227,3 +227,12 @@ test("reports home update decisions and long Wobble reconnects separately from l
   assert.match(humanReport(rows), /after20s 1/);
   assert.equal(summary(rows).outcomes.length, 0);
 });
+
+test("counts game voice transitions without recording kid activity or remote identities", () => {
+  const rows = ["connected", "reconnecting", "recovered", "micFailed"].map((outcome, i) =>
+    event("v" + i, "GAME_VOICE", {mode: i ? "room" : "spatial", outcome}));
+  assert.equal(summary(rows).gameVoice["room.recovered"], 1);
+  assert.equal(summary(rows).outcomes.length, 0);
+  assert.match(report(rows), /spatial.connected 1/);
+  assert.match(humanReport(rows), /room\.micFailed\s+1/);
+});

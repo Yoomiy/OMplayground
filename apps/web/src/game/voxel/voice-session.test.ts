@@ -31,6 +31,8 @@ vi.mock("livekit-client", async () => {
         "TrackSubscribed",
         "TrackUnsubscribed",
         "TrackPublished",
+        "ActiveSpeakersChanged",
+        "AudioPlaybackStatusChanged",
         "ParticipantConnected",
         "ParticipantDisconnected",
         "Reconnecting",
@@ -39,6 +41,7 @@ vi.mock("livekit-client", async () => {
         "Disconnected",
       ].map((name) => [name, name]),
     ),
+    DisconnectReason: { DUPLICATE_IDENTITY: 2, PARTICIPANT_REMOVED: 4, ROOM_DELETED: 5, ROOM_CLOSED: 10 },
     ConnectionState: { Connected: "connected", Disconnected: "disconnected" },
     Track: { Kind: { Audio: "audio" }, Source: { Microphone: "microphone" } },
     createLocalAudioTrack: mocks.capture,
@@ -56,10 +59,11 @@ vi.mock("./voice-audio", () => ({
     remove = vi.fn();
   },
 }));
+import { RoomVoiceSession } from "../RoomVoiceSession";
 import { VoiceSession } from "./voice-session";
 
 describe("voxel uses LiveKit's connection lifecycle", () => {
-  let session: VoiceSession;
+  let session: VoiceSession | RoomVoiceSession;
   const grant = {
     serverUrl: "wss://media.example",
     token: "header.payload.signature",
@@ -99,6 +103,90 @@ describe("voxel uses LiveKit's connection lifecycle", () => {
     await session?.close();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+  function ordinary() {
+    const token = vi.fn(async () => grant);
+    session = new RoomVoiceSession(token, vi.fn(), vi.fn());
+    return token;
+  }
+  it.each(["room", "spatial"])("keeps %s voice in the background without starting fresh capture there", async mode => {
+    const token = mode === "room" ? ordinary() : fixture();
+    await session.start();
+    await session.microphone(true);
+    const room = mocks.rooms[0];
+    expect(room.connect.mock.calls[0][2].autoSubscribe).toBe(mode === "room");
+    Object.assign(document, { visibilityState: "hidden", hidden: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(session.state.microphone).toBe("on");
+    room.emit("Reconnecting");
+    room.emit("Reconnected");
+    expect(token).toHaveBeenCalledOnce();
+    expect(session.state.microphone).toBe("on");
+    room.emit("Disconnected");
+    await vi.advanceTimersByTimeAsync(1300);
+    expect(token).toHaveBeenCalledTimes(2);
+    expect(session.state.microphone).toBe("off");
+    expect(mocks.capture).toHaveBeenCalledOnce();
+  });
+  it.each([true, false])("only restores a previously enabled mic on readmission (muted=%s)", async muted => {
+    ordinary();
+    await session.start();
+    await session.microphone(true);
+    const room = mocks.rooms[0];
+    room.emit("SignalReconnecting");
+    if (muted) await session.microphone(false);
+    room.emit("Disconnected");
+    await vi.advanceTimersByTimeAsync(1300);
+    expect(session.state.phase).toBe("connected");
+    expect(session.state.microphone).toBe(muted ? "off" : "on");
+  });
+  it.each([2, 4, 5, 10])("stops after terminal disconnect reason %i", async reason => {
+    const token = ordinary();
+    await session.start();
+    mocks.rooms[0].emit("Disconnected", reason);
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(token).toHaveBeenCalledOnce();
+    expect(session.state.phase).toBe("blocked");
+  });
+  it("allows fresh capture after reconnect interrupts publication", async () => {
+    ordinary();
+    await session.start();
+    const room = mocks.rooms[0];
+    room.localParticipant.publishTrack.mockImplementationOnce(async () => {
+      room.state = "reconnecting";
+      room.emit("Reconnecting");
+    });
+    expect(await session.microphone(true)).toBe(false);
+    expect(session.state.microphone).toBe("off");
+    room.state = "connected";
+    room.emit("Reconnected");
+    expect(await session.microphone(true)).toBe(true);
+    expect(mocks.capture).toHaveBeenCalledTimes(2);
+  });
+  it("never captures for a listen-only grant", async () => {
+    ordinary();
+    mocks.connect.mockImplementationOnce(() => {
+      mocks.rooms[0].localParticipant.permissions = {canPublish: false};
+    });
+    await session.start();
+    expect(await session.microphone(true)).toBe(false);
+    expect(mocks.capture).not.toHaveBeenCalled();
+  });
+  it("cleans up old audio elements once before readmission", async () => {
+    ordinary();
+    Object.assign(document, { body: {appendChild: vi.fn()} });
+    const element = { dataset: {}, remove: vi.fn() };
+    const track = { kind: "audio", sid: "s", attach: vi.fn(() => element), detach: vi.fn() };
+    await session.start();
+    const room = mocks.rooms[0];
+    room.emit("TrackSubscribed", track);
+    room.emit("TrackSubscribed", track);
+    room.emit("Disconnected");
+    await vi.advanceTimersByTimeAsync(1300);
+    expect(track.attach).toHaveBeenCalledOnce();
+    expect(track.detach).toHaveBeenCalledWith(element);
+    expect(element.remove).toHaveBeenCalledOnce();
   });
   it("connects directly and preserves the room and microphone across SDK reconnects without requesting more tokens", async () => {
     const voiceToken = fixture();

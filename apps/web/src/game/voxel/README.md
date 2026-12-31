@@ -40,8 +40,11 @@ is a trusted HTTP operation. Escape releases pointer lock, and a world click res
 capture. Recovery releases blocked input so reconnect controls stay usable. Native
 readiness gates resume after join, teleport or graphics restoration.
 
-`VoiceSession` owns one direct LiveKit room, microphone, proximity subscriptions and
-spatial mix. SDK reconnect retains the microphone; complete disconnect/readmission
+`GameVoiceSession` owns LiveKit admission, recovery and microphone capture
+for game voice. Voxel's `VoiceSession` adds proximity subscriptions and the
+spatial mix. An existing conversation continues when the tab is hidden as
+long as the runtime still supplies a fresh scene. New microphone capture
+requires a visible tab. SDK reconnect retains the microphone; complete disconnect/readmission
 uses a new token. Game readiness loss, session end and unmount release owned voice
 resources. Recorded game sounds use a separate runtime-owned audio graph.
 The game mix uses gain 0.9; voice keeps its own gain. Audio debug timing and bounded

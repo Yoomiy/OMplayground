@@ -1,3 +1,5 @@
+import { VoiceOutputPicker } from "../../components/VoiceOutputPicker";
+import { preferMicrophone, shouldStartMicrophone, voiceDiagnostics } from "../voiceDiagnostics";
 import { useEffect, useRef, useState } from "react";
 import type { VoiceScene } from "@playground/voxel-runtime";
 import { VoiceSession } from "./voice-session";
@@ -14,6 +16,7 @@ const phases: Record<VoiceState["phase"], string> = {
 /** Owns user activation and audio controls; spatial sampling stays in VoiceSession. */
 export function VoxelVoice(props: {
   api: VoxelApi;
+  sessionId?: string;
   names?: readonly { id: string; name: string }[];
   manualJoin?: boolean;
   ready: boolean;
@@ -30,19 +33,17 @@ export function VoxelVoice(props: {
     owner = useRef<VoiceSession | null>(null);
   const autoStarted = useRef(false);
   const [state, setState] = useState<VoiceState | null>(null),
-    [open, setOpen] = useState(true),
-    [devices, setDevices] = useState<MediaDeviceInfo[]>([]),
-    [sink, setSink] = useState(""),
-    [sinkError, setSinkError] = useState(false);
+    [open, setOpen] = useState(true);
   useEffect(() => {
     if (!host.current) return;
     let alive = true;
+    const record = voiceDiagnostics("spatial", latest.current.sessionId);
     const voice = new VoiceSession({
       api,
       host: host.current,
       scene: () => latest.current.scene(),
       onState: (value) => {
-        if (alive) setState(value);
+        if (alive) { setState(value); record(value); }
       },
     });
     owner.current = voice;
@@ -50,8 +51,7 @@ export function VoxelVoice(props: {
     setState(voice.state);
     setOpen(true);
 
-    setSink("");
-    setSinkError(false);
+
     return () => {
       alive = false;
       setOpen(false);
@@ -82,7 +82,8 @@ export function VoxelVoice(props: {
         owner.current === voice &&
         latest.current.ready &&
         !latest.current.manualJoin &&
-        voice.state.publishAllowed
+        voice.state.publishAllowed &&
+        shouldStartMicrophone(latest.current.sessionId ?? "voxel")
       )
         void voice.microphone(true);
     });
@@ -104,6 +105,13 @@ export function VoxelVoice(props: {
       window.removeEventListener("keydown", unlock);
     };
   }, []);
+  function toggleMic() {
+    const voice = owner.current;
+    if (!voice) return;
+    const enable = voice.state.microphone !== "on";
+    preferMicrophone(latest.current.sessionId ?? "voxel", enable);
+    void voice.microphone(enable);
+  }
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if (
@@ -119,8 +127,8 @@ export function VoxelVoice(props: {
         return;
       event.preventDefault();
       const voice = owner.current;
-      if (voice?.state.phase === "connected")
-        void voice.microphone(voice.state.microphone !== "on");
+      if (voice?.state.phase === "connected" || voice?.state.microphone === "on")
+        toggleMic();
       else if (voice)
         void voice.start().then(() => {
           if (
@@ -128,55 +136,12 @@ export function VoxelVoice(props: {
             latest.current.ready &&
             voice.state.publishAllowed
           )
-            void voice.microphone(true);
+            toggleMic();
         });
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, []);
-  useEffect(() => {
-    if (!open) return;
-    let alive = true;
-    const update = async () => {
-      try {
-        const rows = await navigator.mediaDevices?.enumerateDevices();
-        if (alive)
-          setDevices(rows?.filter((d) => d.kind === "audiooutput") ?? []);
-      } catch {
-        if (alive) setDevices([]);
-      }
-    };
-    void update();
-    navigator.mediaDevices?.addEventListener("devicechange", update);
-    return () => {
-      alive = false;
-      navigator.mediaDevices?.removeEventListener("devicechange", update);
-    };
-  }, [open, state?.microphone]);
-  const choose = async (id: string) => {
-    const voice = owner.current;
-    try {
-      await voice?.selectOutput(id);
-      if (voice === owner.current) {
-        setSink(id);
-        setSinkError(false);
-      }
-    } catch {
-      if (voice === owner.current) setSinkError(true);
-    }
-  };
-  const promptOutput = async () => {
-    const media = navigator.mediaDevices as MediaDevices & {
-      selectAudioOutput?: () => Promise<MediaDeviceInfo>;
-    };
-    const voice = owner.current;
-    try {
-      const device = await media.selectAudioOutput?.();
-      if (device && owner.current === voice) await choose(device.deviceId);
-    } catch {
-      if (owner.current === voice) setSinkError(true);
-    }
-  };
   const connected = state?.phase === "connected";
   return (
     <div className="voxel-session__voice" ref={host}>
@@ -222,6 +187,7 @@ export function VoxelVoice(props: {
             ? "מכינים את השמע…"
             : phases[state?.phase ?? "off"]}
         </p>
+        {state?.microphone === "on" && <p>המיקרופון נשאר פעיל גם במעבר ללשונית אחרת.</p>}
         <nav aria-label="מיקרופון" className="voxel-session__voice-primary">
           {!connected && props.manualJoin && (
             <button
@@ -236,7 +202,7 @@ export function VoxelVoice(props: {
                   : "כניסה לשיחה"}
             </button>
           )}
-          {connected && (
+          {(connected || state?.microphone === "on") && (
             <>
               <button
                 type="button"
@@ -244,9 +210,7 @@ export function VoxelVoice(props: {
                 disabled={
                   !ready || !state?.publishAllowed || state.capturePending
                 }
-                onClick={() =>
-                  void owner.current?.microphone(state?.microphone !== "on")
-                }
+                onClick={toggleMic}
               >
                 {state?.microphone === "on"
                   ? "מיקרופון פעיל (M)"
@@ -295,43 +259,7 @@ export function VoxelVoice(props: {
         )}
         <details className="voxel-session__voice-settings">
           <summary>הגדרות שמע</summary>
-          <label>
-            יציאת שמע{" "}
-            <select
-              aria-label="יציאת שמע"
-              value={sink}
-              disabled={!state?.outputSelection}
-              onChange={(e) => void choose(e.target.value)}
-            >
-              <option value="">ברירת המחדל של המכשיר</option>
-              {devices
-                .filter((d) => d.deviceId && d.deviceId !== "default")
-                .map((d, i) => (
-                  <option key={d.deviceId} value={d.deviceId}>
-                    {d.label || `יציאת שמע ${i + 1}`}
-                  </option>
-                ))}
-            </select>
-          </label>
-          {typeof (
-            navigator.mediaDevices as
-              | (MediaDevices & { selectAudioOutput?: unknown })
-              | undefined
-          )?.selectAudioOutput === "function" && (
-            <button
-              type="button"
-              disabled={!state?.outputSelection}
-              onClick={() => void promptOutput()}
-            >
-              בחירת התקן שמע
-            </button>
-          )}
-          {!state?.outputSelection && (
-            <p>בחירת יציאה זמינה לפי תמיכת הדפדפן, אחרי הפעלת השמע.</p>
-          )}
-          {sinkError && (
-            <p role="status">לא ניתן לשנות את יציאת השמע. בחרו התקן אחר.</p>
-          )}
+          <VoiceOutputPicker owner={owner} open={open} state={state} />
           {props.manualJoin && (
             <button
               type="button"

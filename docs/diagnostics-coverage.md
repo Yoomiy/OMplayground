@@ -9,7 +9,7 @@ This inventory describes the code in this checkout. Confirm which builds are dep
 | Clock sync and auth correction | [Clock evidence](#clock-evidence) records health results, rapid refresh protection, startup read recovery and session lookup failures | No complete sync denominator, adapter activation count or per-tab refresh outcome |
 | Sign-in and refresh | Supabase Auth requests, [session lookup errors](../apps/web/src/hooks/useAuth.tsx), expired JWT save retries and their outcomes, expiry flags on social recovery | [Password retries](../apps/web/src/lib/password.ts) can produce multiple requests per sign-in. No common ID links sign-in to the eventual access decision or abandonment. |
 | Board multiplayer | [JOIN_ROOM acknowledgement](../apps/game-server/src/index.ts) duration and result, [client failures](../apps/web/src/game/GameSessionContainer.tsx), socket lifecycle and [first board commit](../apps/web/src/utils/flowDiagnostics.ts) paired with admission | A React commit cannot prove visibility or input. Joining again can reflect reconnection. |
-| Board voice | Token outcome, [browser connection errors](../apps/web/src/hooks/useGameVoiceChat.ts) and LiveKit events | An issued token does not establish that a participant heard audio. |
+| Game voice | Token outcome, [voice transitions](../apps/web/src/game/voiceDiagnostics.ts) and LiveKit events | An issued token does not establish that a participant heard audio. |
 | Direct messages | [Inbox operation](../apps/web/src/lib/directMessages.ts) transport errors, RPC errors, invalid responses and recovery of list, current thread or same send request | No reliable end-to-end duration or link from a failed send to recipient display after retry. Keep message contents out of diagnostics. |
 | Challenges | [Operation failures](../apps/web/src/lib/challengeApi.ts), [list recovery and same-challenge entry retries](../apps/web/src/components/ChallengeDock.tsx) | A successful challenge response does not establish a successful room join. A failed refresh can affect several challenges. |
 | Voxel | [Dedicated service events](../apps/voxel-server/src/service-events.ts) distinguish admission, worker readiness, checkpoint and lease failures. [Input recovery](../games/voxel/src/client/runtime.ts) reports RECOVERED. | A worker or input recovery cannot prove a world resumed on screen. This runtime uses a separate reporting path. |
@@ -163,3 +163,12 @@ current builds, failed checks, offers, dismissals and accepted reloads.
 Acceptance records intent. Use the next app asset to verify a completed
 update. Navigation, offline returns, prior dismissal and telemetry loss
 can leave checks unobserved. These events never extend kid play time.
+
+## Game voice
+
+Filter browser events by `GAME_VOICE` and `mode` (room or spatial). The
+diagnostics report groups these under `gameVoice`. Compare connected,
+reconnecting, recovered, unavailable, blocked and micFailed per session.
+A single outage can cause multiple transitions. Recovered means LiveKit
+connected again. Test listening and speaking separately. These technical
+events never count as game time. Classroom recovery has its own tracker.

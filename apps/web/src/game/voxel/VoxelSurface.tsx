@@ -606,6 +606,7 @@ export function VoxelSurface(props: VoxelSurfaceProps) {
         className={`voxel-session__world${terminal ? " voxel-session__world--ended" : ""}`}
       />
       <VoxelVoice
+        sessionId={props.session?.id}
         api={api}
         names={connected}
         manualJoin={

@@ -1,3 +1,4 @@
+import { VoiceOutputPicker } from "./VoiceOutputPicker";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { useState } from "react";
 import { Mic, MicOff, Volume2 } from "lucide-react";
@@ -60,8 +61,9 @@ function ConnectedGameVoicePanel(props: Omit<GameVoicePanelProps, "manualJoin">)
         <div>
           <h2 className="font-black text-slate-900 dark:text-white/95">צ׳אט קולי</h2>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-white/50">
-            {voice.connectionState === "connecting"
+            {voice.connectionState === "starting"
               ? "מתחבר…"
+              : voice.connectionState === "reconnecting" ? "מתחברים מחדש…"
               : voice.connectionState === "connected"
                 ? `${voice.participants.length} בחדר הקולי`
                 : "לא מחובר"}
@@ -69,7 +71,7 @@ function ConnectedGameVoicePanel(props: Omit<GameVoicePanelProps, "manualJoin">)
         </div>
         <button
           type="button"
-          disabled={voice.connectionState !== "connected"}
+          disabled={!voice.canToggle}
           onClick={() => void voice.toggleMicrophone()}
           aria-pressed={!voice.micEnabled}
           className={
@@ -83,6 +85,12 @@ function ConnectedGameVoicePanel(props: Omit<GameVoicePanelProps, "manualJoin">)
         </button>
       </div>
 
+      {voice.micEnabled && <p className="text-xs">המיקרופון נשאר פעיל גם במעבר ללשונית אחרת.</p>}
+      {voice.connectionState === "connected" && voice.state?.outputSelection && (
+        <details><summary>הגדרות שמע</summary>
+          <VoiceOutputPicker owner={voice.owner} open state={voice.state} />
+        </details>
+      )}
       {!voice.canPlaybackAudio && voice.connectionState === "connected" ? (
         <button
           type="button"
@@ -94,12 +102,13 @@ function ConnectedGameVoicePanel(props: Omit<GameVoicePanelProps, "manualJoin">)
         </button>
       ) : null}
 
-      {voice.connectionState === "error" ? (
+      {(voice.connectionState === "blocked" || voice.connectionState === "unavailable") ? (
         <p
           role="status"
           className="rounded-xl border border-amber-300 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-800 dark:text-amber-300"
         >
-          {voice.errorMessage ?? "לא ניתן להתחבר לצ׳אט הקולי."}
+          {voice.connectionState === "blocked" ? "החיבור לשיחה נסגר." : "החיבור לשיחה נכשל. ננסה שוב."}
+          <button type="button" className="mx-2 underline" onClick={() => void voice.startAudio()}>ניסיון נוסף</button>
         </p>
       ) : null}
       {voice.micError ? (

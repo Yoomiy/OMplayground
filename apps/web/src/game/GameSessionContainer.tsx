@@ -562,14 +562,14 @@ export function GameSessionContainer({ sessionId }: GameSessionContainerProps) {
           ok?: boolean;
           token?: string;
           serverUrl?: string;
-          error?: { message?: string };
+          error?: { message?: string; code?: string };
         }) => {
           window.clearTimeout(timer);
           if (response?.ok && response.token && response.serverUrl) {
             resolve({ token: response.token, serverUrl: response.serverUrl });
             return;
           }
-          reject(new Error(response?.error?.message ?? "לא ניתן להתחבר לצ׳אט הקולי."));
+          reject(Object.assign(new Error("VOICE_TOKEN_FAILED"), { retryable: response?.error?.code === "VOICE_TOKEN_FAILED" }));
         }
       );
     });
